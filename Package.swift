@@ -19,8 +19,8 @@ import PackageDescription
 // declarations without updating both scripts.
 // pin:start
 let hfapiRustArtifactBundleURL =
-    "https://github.com/DePasqualeOrg/swift-hf-api/releases/download/hfapi-rust-0.4.7/HFAPIRust-0.4.7.artifactbundle.zip"
-let hfapiRustArtifactBundleChecksum = "0b9292a4cc12f9a3f7e6b3e70fd09bace254cad076f6423b6e7cb197eff3f3d7"
+    "https://github.com/DePasqualeOrg/swift-hf-api/releases/download/hfapi-rust-0.5.0/HFAPIRust-0.5.0.artifactbundle.zip"
+let hfapiRustArtifactBundleChecksum = "3dff44535f57ffd7cdb9f267d9d4b577edb0a7c235a5adc7211d602f1877da8c"
 // pin:end
 
 // When set, build against a local artifactbundle directory instead of the
