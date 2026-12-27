@@ -52,8 +52,6 @@ public struct DownloadProgressState: Sendable, Equatable {
     private var aggregateTotalBytes: UInt64 = 0
     /// Smooth Xet network bytes received.
     private var aggregateTransferBytesCompleted: UInt64 = 0
-    /// Latest nonzero Xet network transfer total; zero can mean "not planned yet".
-    private var aggregateTransferBytes: UInt64 = 0
     /// True after the active Xet aggregate stream starts.
     private var hasAggregateProgress = false
     /// Per-file byte total observed before the Xet aggregate stream.
@@ -81,7 +79,6 @@ public struct DownloadProgressState: Sendable, Equatable {
             self.aggregateBytesCompleted = 0
             self.aggregateTotalBytes = 0
             self.aggregateTransferBytesCompleted = 0
-            self.aggregateTransferBytes = 0
             self.hasAggregateProgress = false
             self.preAggregateFileBytes = 0
             self.blendedBytes = 0
@@ -95,7 +92,7 @@ public struct DownloadProgressState: Sendable, Equatable {
                 self.preAggregateFileBytes = max(self.preAggregateFileBytes, self.bytesCompleted)
             }
             recomputeBlend()
-        case .aggregateProgress(let bytesCompleted, let totalBytes, _, let transferBytesCompleted, let transferBytes, _):
+        case .aggregateProgress(let bytesCompleted, let totalBytes, _, let transferBytesCompleted, _, _):
             if !hasAggregateProgress {
                 self.preAggregateFileBytes = max(self.preAggregateFileBytes, self.bytesCompleted)
                 self.hasAggregateProgress = true
@@ -103,7 +100,6 @@ public struct DownloadProgressState: Sendable, Equatable {
             self.aggregateBytesCompleted = max(self.aggregateBytesCompleted, bytesCompleted)
             self.aggregateTotalBytes = totalBytes
             self.aggregateTransferBytesCompleted = max(self.aggregateTransferBytesCompleted, transferBytesCompleted)
-            self.aggregateTransferBytes = max(self.aggregateTransferBytes, transferBytes)
             recomputeBlend()
         case .complete:
             self.isComplete = true
@@ -112,24 +108,18 @@ public struct DownloadProgressState: Sendable, Equatable {
         }
     }
 
-    /// Recompute display bytes from cached/non-Xet file bytes plus scaled Xet
-    /// transfer bytes, excluding Xet materialization bytes to avoid double-counting.
+    /// Recompute display bytes from cached/non-Xet file bytes plus Xet bytes, which
+    /// count as whichever is further along: network bytes received, which move
+    /// smoothly, or bytes materialized in files, which catch up where compression
+    /// makes network bytes fewer. The network total can't scale them, because it
+    /// grows as Xet discovers further blocks.
     private mutating func recomputeBlend() {
         let protectedFileBytes = min(preAggregateFileBytes, bytesCompleted)
         let postAggregateFileBytes = bytesCompleted - protectedFileBytes
         let xetMaterializedFileBytes = min(postAggregateFileBytes, aggregateBytesCompleted)
         let countedFileBytes = protectedFileBytes + (postAggregateFileBytes - xetMaterializedFileBytes)
-        let transferDrivenXetBytes: UInt64
-        if aggregateTransferBytes > 0 {
-            let completed = min(aggregateTransferBytesCompleted, aggregateTransferBytes)
-            transferDrivenXetBytes = UInt64(
-                (Double(completed) / Double(aggregateTransferBytes) * Double(aggregateTotalBytes))
-                    .rounded(.down)
-            )
-        } else {
-            transferDrivenXetBytes = 0
-        }
-        let candidate = min(totalBytes, countedFileBytes + transferDrivenXetBytes)
+        let xetBytes = max(xetMaterializedFileBytes, min(aggregateTransferBytesCompleted, aggregateTotalBytes))
+        let candidate = min(totalBytes, countedFileBytes + xetBytes)
         blendedBytes = max(blendedBytes, candidate)
     }
 }

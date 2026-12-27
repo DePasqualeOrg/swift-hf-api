@@ -154,33 +154,6 @@ struct DownloadProgressStateTests {
         #expect(state.fractionCompleted == 0.0)
     }
 
-    @Test("Zero transfer total after planning does not discard the transfer denominator")
-    func zeroTransferTotalAfterPlanningDoesNotDiscardDenominator() {
-        var state = DownloadProgressState()
-        state.observe(.start(totalFiles: 1, totalBytes: 1000))
-        state.observe(
-            .aggregateProgress(
-                bytesCompleted: 0,
-                totalBytes: 1000,
-                bytesPerSec: nil,
-                transferBytesCompleted: 250,
-                transferBytes: 1000,
-                transferBytesPerSec: nil
-            )
-        )
-        state.observe(
-            .aggregateProgress(
-                bytesCompleted: 0,
-                totalBytes: 1000,
-                bytesPerSec: nil,
-                transferBytesCompleted: 500,
-                transferBytes: 0,
-                transferBytesPerSec: nil
-            )
-        )
-        #expect(state.fractionCompleted == 0.5)
-    }
-
     @Test("Chunky aggregate disk progress does not drive the displayed fraction")
     func aggregateDiskProgressDoesNotDriveFraction() {
         var state = DownloadProgressState()
@@ -240,39 +213,31 @@ struct DownloadProgressStateTests {
         #expect(after3 == 0.5)
     }
 
-    @Test("Xet transfer dedup does not get an upfront whole-payload credit")
-    func xetTransferDedupDoesNotCreditUpfront() {
+    @Test("A network total that trails the logical total does not overstate progress")
+    func partialTransferTotalDoesNotOvershoot() {
         var state = DownloadProgressState()
         state.observe(.start(totalFiles: 1, totalBytes: 1000))
-        // Dedup reduces wire bytes, but should not create upfront progress.
+        // Everything discovered so far has arrived, but most blocks are still undiscovered.
         state.observe(
             .aggregateProgress(
                 bytesCompleted: 0,
                 totalBytes: 1000,
                 bytesPerSec: nil,
-                transferBytesCompleted: 0,
-                transferBytes: 700,
+                transferBytesCompleted: 100,
+                transferBytes: 100,
                 transferBytesPerSec: nil
             )
         )
-        #expect(state.fractionCompleted == 0.0)
+        #expect(state.fractionCompleted == 0.1)
+    }
 
+    @Test("Materialized bytes catch up when compression makes network bytes fewer")
+    func materializedBytesCoverCompressedTransfer() {
+        var state = DownloadProgressState()
+        state.observe(.start(totalFiles: 1, totalBytes: 1000))
         state.observe(
             .aggregateProgress(
-                bytesCompleted: 0,
-                totalBytes: 1000,
-                bytesPerSec: nil,
-                transferBytesCompleted: 350,
-                transferBytes: 700,
-                transferBytesPerSec: nil
-            )
-        )
-        // Half of the active transfer maps to half of the Xet payload.
-        #expect(state.fractionCompleted == 0.5)
-
-        state.observe(
-            .aggregateProgress(
-                bytesCompleted: 0,
+                bytesCompleted: 900,
                 totalBytes: 1000,
                 bytesPerSec: nil,
                 transferBytesCompleted: 700,
@@ -280,8 +245,14 @@ struct DownloadProgressStateTests {
                 transferBytesPerSec: nil
             )
         )
-        // Reserve exact 100% for .complete.
-        #expect(state.fractionCompleted == 0.999)
+        #expect(state.fractionCompleted == 0.7)
+
+        state.observe(
+            .progress(files: [
+                FileProgress(filename: "a.bin", bytesCompleted: 900, totalBytes: 1000, status: .inProgress)
+            ])
+        )
+        #expect(state.fractionCompleted == 0.9)
 
         state.observe(.complete)
         #expect(state.fractionCompleted == 1.0)

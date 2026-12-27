@@ -49,16 +49,15 @@ struct DeleteFileTests {
         let fresh = try await ctx.makeFreshModelRepo()
         try await ctx.runWithCleanup(repoID: fresh.repoID) {
 
-            // hf-hub maps a "no such entry" deletion to `.entryNotFound`;
-            // accept the generic HTTP/request fallbacks so a future re-mapping
-            // doesn't silently widen the contract.
             do {
                 _ = try await fresh.repo.deleteFile(
                     "this-file-was-never-created.bin"
                 )
                 Issue.record("expected deleteFile of a missing path to throw")
-            } catch HFError.entryNotFound, HFError.http, HFError.request {
-                // expected
+            } catch HFError.http(let context) {
+                #expect(context.errorCode == "EntryNotFound")
+            } catch let error as HFError where error.isTransient {
+                return
             } catch {
                 Issue.record("unexpected error variant: \(error)")
             }

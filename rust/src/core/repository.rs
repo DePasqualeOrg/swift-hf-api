@@ -813,11 +813,12 @@ impl HFRepositoryFFI {
         run_cancellable(handle, upload_future).await
     }
 
-    /// Recursively upload every file under a local folder in a single commit.
-    /// Mirrors `HFRepository::upload_folder`. The optional `allow_patterns` /
+    /// Recursively upload every file under a local folder, in as many commits
+    /// as it needs; the result describes the last. Mirrors
+    /// `HFRepository::upload_folder`. The optional `allow_patterns` /
     /// `ignore_patterns` globs are matched against each discovered file's path
-    /// relative to `folder_path`. `delete_patterns` matches against existing
-    /// remote paths relative to repo root.
+    /// relative to `folder_path`. `delete_patterns` matches remote files
+    /// under `path_in_repo`, by their path relative to it.
     #[allow(clippy::too_many_arguments)]
     pub async fn upload_folder(
         &self,

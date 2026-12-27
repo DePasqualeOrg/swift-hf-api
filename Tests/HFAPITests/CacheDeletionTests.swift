@@ -37,7 +37,6 @@ struct CacheDeletionTests {
         #expect(strategy.snapshots.count == 1)
         #expect(strategy.refs.count == 1)
         #expect(strategy.blobs.count == 1)
-        #expect(strategy.locks.isEmpty)
         #expect(strategy.expectedFreedSize == 100)
         #expect(strategy.missingRevisions.isEmpty)
     }
@@ -73,7 +72,6 @@ struct CacheDeletionTests {
         #expect(strategy.snapshots.isEmpty)
         #expect(strategy.refs.isEmpty)
         #expect(strategy.blobs.isEmpty)
-        // expectedFreedSize comes from the repo's deduplicated sizeOnDisk.
         #expect(strategy.expectedFreedSize == fixture.cacheInfo.repos[0].sizeOnDisk)
     }
 
@@ -220,8 +218,7 @@ struct CacheDeletionTests {
         let plannedSnapshot = try #require(strategy.snapshots.first)
         let plannedRef = try #require(strategy.refs.first)
 
-        let result = try strategy.execute()
-        #expect(result.failures.isEmpty)
+        #expect(try strategy.execute().isEmpty)
 
         #expect(!FileManager.default.fileExists(atPath: plannedBlob.path))
         #expect(!FileManager.default.fileExists(atPath: plannedSnapshot.path))
@@ -234,11 +231,9 @@ struct CacheDeletionTests {
         #expect(repo.revisions.first?.commitHash == String(repeating: "b", count: 40))
     }
 
-    @Test("execute() is idempotent on tolerated errors")
+    @Test("execute() tolerates paths that are already gone")
     func executeIsIdempotent() async throws {
-        // Two revisions so deleting one stays in the per-revision branch
-        // (per-revision execute doesn't try to remove the optional locks
-        // directory, isolating this test to refs/snapshots/blobs).
+        // Two revisions so deleting one stays in the per-revision branch.
         let fixture = try await buildFixture(
             repoName: "owner/m",
             revisions: [
@@ -261,63 +256,34 @@ struct CacheDeletionTests {
         defer { fixture.cleanup() }
 
         let strategy = fixture.cacheInfo.deleteRevisions(String(repeating: "a", count: 40))
-        let first = try strategy.execute()
-        #expect(first.failures.isEmpty)
-
-        // Re-execute the same plan. Paths no longer exist; failures are
-        // tolerated (not thrown).
-        let second = try strategy.execute()
-        // Either all failures are .fileNoSuchFile/POSIX ENOENT, or the
-        // platform silently accepted the redundant remove (also fine).
-        for failure in second.failures {
-            if let cocoa = failure.error as? CocoaError {
-                #expect(
-                    cocoa.code == .fileNoSuchFile || cocoa.code == .fileReadNoSuchFile,
-                    "unexpected tolerated CocoaError: \(cocoa)"
-                )
-            }
-        }
+        #expect(try strategy.execute().isEmpty)
+        #expect(try strategy.execute().isEmpty)
     }
 
-    @Test("execute() removes refs before blobs (no dangling snapshots mid-run)")
-    func executeOrderRefsBeforeBlobs() async throws {
-        // Two revisions so that deleting one stays in the per-revision
-        // branch (which populates refs and blobs as separate phases).
+    @Test("execute() returns the paths it couldn't remove", .enabled(if: getuid() != 0))
+    func executeReturnsRemainingPaths() async throws {
+        let commit = String(repeating: "a", count: 40)
         let fixture = try await buildFixture(
             repoName: "owner/m",
             revisions: [
-                .init(
-                    commitHash: String(repeating: "a", count: 40),
-                    refs: ["main"],
-                    files: [
-                        ("config.json", "etag-a", 100)
-                    ]
-                ),
+                .init(commitHash: commit, refs: ["main"], files: [("config.json", "etag-a", 100)]),
                 .init(
                     commitHash: String(repeating: "b", count: 40),
                     refs: [],
-                    files: [
-                        ("config.json", "etag-b", 200)
-                    ]
+                    files: [("config.json", "etag-b", 200)]
                 ),
             ]
         )
         defer { fixture.cleanup() }
+        let strategy = fixture.cacheInfo.deleteRevisions(commit)
+        let blob = try #require(strategy.blobs.first)
+        let blobs = blob.deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: blobs)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blobs)
+        }
 
-        let strategy = fixture.cacheInfo.deleteRevisions(String(repeating: "a", count: 40))
-        // Spy by ordering the planned sets: refs and blobs both single-
-        // element. The phase-ordering is the real invariant – verify the
-        // sequence by deleting blobs first manually, then re-running, and
-        // confirming the strategy still cleans up the survivors. A
-        // synthetic interruption is more invasive than necessary; here we
-        // assert the simpler "execute reaches both phases" form.
-        let result = try strategy.execute()
-        #expect(result.failures.isEmpty)
-        // After execute, both ref and blob are gone.
-        let refPath = try #require(strategy.refs.first)
-        let blobPath = try #require(strategy.blobs.first)
-        #expect(!FileManager.default.fileExists(atPath: refPath.path))
-        #expect(!FileManager.default.fileExists(atPath: blobPath.path))
+        #expect(try strategy.execute() == [blob])
     }
 
     // MARK: - deleteRepository convenience
@@ -350,7 +316,7 @@ struct CacheDeletionTests {
         let via = fixture.cacheInfo.deleteRevisions(
             fixture.cacheInfo.repos[0].revisions.map(\.commitHash)
         )
-        #expect(direct == via)
+        #expect(direct.repos == via.repos)
         #expect(direct.repos.count == 1)
         #expect(direct.expectedFreedSize == fixture.cacheInfo.repos[0].sizeOnDisk)
 
@@ -359,76 +325,69 @@ struct CacheDeletionTests {
         #expect(fixture.cacheInfo.deleteRepository(absent, type: .model) == nil)
     }
 
-    // MARK: - Locks cleanup
-
-    @Test("Whole-repo deletion wipes .locks/<repoFolder>/")
-    func wholeRepoWipesLocks() async throws {
-        let fixture = try await buildFixture(
-            repoName: "owner/m",
-            revisions: [
-                .init(
-                    commitHash: String(repeating: "a", count: 40),
-                    refs: ["main"],
-                    files: [
-                        ("config.json", "etag-a", 100)
-                    ]
-                )
-            ]
-        )
+    @Test("deleteRepository removes a repo that holds only a partial download")
+    func deleteRepositoryWithoutRevisions() async throws {
+        let fixture = try await buildFixture(repoName: "owner/m", revisions: [])
         defer { fixture.cleanup() }
-
-        // Seed a stale lock file.
-        let lockDir =
-            fixture.cacheDir
-            .appendingPathComponent(".locks")
-            .appendingPathComponent("models--owner--m")
-        try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
-        try Data().write(to: lockDir.appendingPathComponent("etag-a.lock"))
+        let repo = try #require(fixture.cacheInfo.repos.first)
+        try Data(count: 100).write(to: repo.repoPath.appendingPathComponent("blobs/etag.incomplete"))
 
         let id = try RepositoryID(owner: "owner", name: "m")
         let strategy = try #require(fixture.cacheInfo.deleteRepository(id, type: .model))
-        #expect(strategy.locks.count == 1)
-        try strategy.execute()
-
-        #expect(!FileManager.default.fileExists(atPath: lockDir.path))
+        #expect(strategy.repos == [repo.repoPath])
+        #expect(try strategy.execute().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: repo.repoPath.path))
     }
 
-    @Test("Per-revision deletion leaves .locks untouched")
-    func perRevisionLeavesLocks() async throws {
+    @Test("deleteRepository works in a cache whose path has precomposed characters")
+    func deleteRepositoryPrecomposedPath() async throws {
+        let path = NSTemporaryDirectory() + "/hf-test-\(UUID().uuidString)-caf\u{E9}"
+        // FileManager can decompose the name, so create it directly.
+        try #require(mkdir(path, 0o755) == 0)
         let fixture = try await buildFixture(
             repoName: "owner/m",
             revisions: [
-                .init(
+                RevisionDescriptor(
                     commitHash: String(repeating: "a", count: 40),
                     refs: ["main"],
-                    files: [
-                        ("config.json", "etag-a", 100)
-                    ]
-                ),
-                .init(
-                    commitHash: String(repeating: "b", count: 40),
-                    refs: [],
-                    files: [
-                        ("config.json", "etag-b", 200)
-                    ]
-                ),
-            ]
+                    files: [("config.json", "etag", 10)]
+                )
+            ],
+            in: URL(fileURLWithPath: path)
         )
         defer { fixture.cleanup() }
+        let repo = try #require(fixture.cacheInfo.repos.first)
 
-        let lockDir =
-            fixture.cacheDir
-            .appendingPathComponent(".locks")
-            .appendingPathComponent("models--owner--m")
-        try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
-        let lockFile = lockDir.appendingPathComponent("etag-a.lock")
-        try Data().write(to: lockFile)
+        let id = try RepositoryID(owner: "owner", name: "m")
+        let strategy = try #require(fixture.cacheInfo.deleteRepository(id, type: .model))
+        #expect(strategy.repos.count == 1)
+        #expect(try strategy.execute().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: repo.repoPath.path))
+    }
 
-        let strategy = fixture.cacheInfo.deleteRevisions(String(repeating: "a", count: 40))
-        #expect(strategy.locks.isEmpty)
-        try strategy.execute()
+    @Test("deleteRepository leaves another repo with the same commit alone")
+    func deleteRepositorySharedCommit() async throws {
+        let revision = RevisionDescriptor(
+            commitHash: String(repeating: "a", count: 40),
+            refs: ["main"],
+            files: [("config.json", "etag-a", 100)]
+        )
+        let first = try await buildFixture(repoName: "owner/old", revisions: [revision])
+        defer { first.cleanup() }
+        let both = try await buildFixture(
+            repoName: "owner/new",
+            revisions: [revision],
+            in: first.cacheDir
+        )
+        try #require(both.cacheInfo.repos.count == 2)
 
-        #expect(FileManager.default.fileExists(atPath: lockFile.path))
+        for name in ["old", "new"] {
+            let id = try RepositoryID(owner: "owner", name: name)
+            let strategy = try #require(both.cacheInfo.deleteRepository(id, type: .model))
+            #expect(strategy.repos.map(\.lastPathComponent) == ["models--owner--\(name)"])
+            #expect(strategy.snapshots.isEmpty)
+            #expect(strategy.expectedFreedSize == 100)
+        }
     }
 }
 
@@ -458,9 +417,12 @@ private struct CacheFixture {
 /// the layout cleanly (no dangling-pointer warnings).
 private func buildFixture(
     repoName: String,
-    revisions: [RevisionDescriptor]
+    revisions: [RevisionDescriptor],
+    in existingCacheDir: URL? = nil
 ) async throws -> CacheFixture {
-    let cacheDir = FileManager.default.temporaryDirectory
+    let cacheDir =
+        existingCacheDir
+        ?? FileManager.default.temporaryDirectory
         .appendingPathComponent("hf-test-\(UUID().uuidString)")
     let owner = String(repoName.split(separator: "/").first!)
     let name = String(repoName.split(separator: "/").last!)

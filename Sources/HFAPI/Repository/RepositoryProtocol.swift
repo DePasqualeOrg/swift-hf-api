@@ -245,8 +245,7 @@ public protocol RepositoryProtocol: Sendable {
     /// Upload a single file with progress streamed as a sequence of
     /// ``UploadEvent`` values. The returned ``UploadStream`` is an
     /// `AsyncSequence`; await ``UploadStream/value`` for the resulting
-    /// ``CommitInfo``. Breaking out of the event iteration fires the
-    /// cancellation handle through to the underlying upload.
+    /// ``CommitInfo``, and call ``UploadStream/cancel()`` to abort.
     func uploadFileStream(
         _ file: URL,
         pathInRepo: String,
@@ -270,8 +269,25 @@ public protocol RepositoryProtocol: Sendable {
         parentCommit: String?
     ) -> UploadStream
 
-    /// Recursively upload every file under a local folder in a single
-    /// commit.
+    /// Recursively upload every file under a local folder.
+    ///
+    /// A small folder lands as one commit and a large one as several, each
+    /// reported as ``UploadEvent/commitCompleted(index:commitOID:)``; the
+    /// returned value describes the last. Files that already match the remote
+    /// or that the repository's `.gitignore` excludes are skipped, and when
+    /// nothing changes, no commit is made: there is no `commitCompleted` event,
+    /// and the returned value describes the branch's current commit. If the
+    /// upload fails midway, the commits that landed stay, and running it again resumes. After a failure
+    /// with `createPR`, pass the pull request's `refs/pr/<number>` as `revision`
+    /// instead, since `createPR` would open another one; its number comes from
+    /// ``UploadEvent/pullRequestOpened(number:url:)``.
+    ///
+    /// The `.git` and `.cache/huggingface` folders are always skipped. Any other
+    /// file inside a `.git` or `.cache` folder fails the upload unless
+    /// `ignorePatterns` leaves it out, as does an invalid glob.
+    ///
+    /// In every glob here, `*` also matches `/`, so `*.json` matches files in
+    /// subfolders too, and a trailing `/` matches everything below that folder.
     ///
     /// - Parameters:
     ///   - folder: Local folder URL to upload from. Must exist when the
@@ -282,7 +298,8 @@ public protocol RepositoryProtocol: Sendable {
     ///   - commitMessage: Commit message.
     ///   - commitDescription: Extended description for the commit.
     ///   - createPR: When `true`, open a pull request instead of
-    ///     committing directly. Defaults to `false`.
+    ///     committing directly. Defaults to `false`. Cannot be combined with
+    ///     a non-default `revision`.
     ///   - allowPatterns: Globs selecting which local files to include.
     ///     Matched against each file's path relative to `folder`
     ///     (not the absolute path and not prefixed with `pathInRepo`).
@@ -290,9 +307,10 @@ public protocol RepositoryProtocol: Sendable {
     ///     uploaded.
     ///   - ignorePatterns: Globs of local files to skip. Matched against
     ///     the same `folder`-relative paths as `allowPatterns`.
-    ///   - deletePatterns: Globs of *remote* files to delete in the same
-    ///     commit. Matched against existing repository paths relative to
-    ///     repo root (**not** relative to `pathInRepo`).
+    ///   - deletePatterns: Globs of *remote* files to delete in the final
+    ///     commit, or the final commits if there are many. Only files under
+    ///     `pathInRepo` are candidates, matched by their path relative to it.
+    ///     Files this call uploads and the root `.gitattributes` are kept.
     ///   - progress: Optional progress callback. Runs on a tokio worker
     ///     thread; perform UI work on the main actor only after returning.
     @discardableResult
@@ -398,9 +416,8 @@ public protocol RepositoryProtocol: Sendable {
 
     /// Download a file with progress streamed as a sequence of
     /// ``DownloadEvent`` values. The returned ``DownloadStream`` is an
-    /// `AsyncSequence`; await ``DownloadStream/value`` for the on-disk URL.
-    /// Breaking out of the event iteration fires the cancellation handle
-    /// through to the underlying download.
+    /// `AsyncSequence`; await ``DownloadStream/value`` for the on-disk URL,
+    /// and call ``DownloadStream/cancel()`` to abort.
     func downloadFileStream(
         _ filename: String,
         revision: String?,
@@ -431,8 +448,8 @@ public protocol RepositoryProtocol: Sendable {
     /// Download a file and stream its bytes chunk-by-chunk via a
     /// ``BytesDownloadStream``. The stream is an `AsyncSequence` of `Data`
     /// chunks; ``BytesDownloadStream/contentLength`` resolves to the
-    /// server-reported total when `Content-Length` is present. Breaking
-    /// out of the chunk iteration cancels the underlying download.
+    /// server-reported total when `Content-Length` is present. Call
+    /// ``BytesDownloadStream/cancel()`` to abort.
     ///
     /// `forceDownload` is intentionally not exposed – the streaming path
     /// bypasses the on-disk cache, so there is nothing for the flag to

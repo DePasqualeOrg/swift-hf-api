@@ -206,24 +206,20 @@ func repoUploadFileStream(
     createPR: Bool,
     parentCommit: String?
 ) -> UploadStream {
-    makeOperationStream(
-        handler: StreamingUploadHandler.init,
-        operation: { handle, handler in
-            let dto = try await ffi.uploadFile(
-                source: source,
-                pathInRepo: pathInRepo,
-                revision: revision,
-                commitMessage: commitMessage,
-                commitDescription: commitDescription,
-                createPr: createPR,
-                parentCommit: parentCommit,
-                handle: handle,
-                progress: handler
-            )
-            return CommitInfo(dto)
-        },
-        wrap: UploadStream.init
-    )
+    makeUploadStream { handle, handler in
+        let dto = try await ffi.uploadFile(
+            source: source,
+            pathInRepo: pathInRepo,
+            revision: revision,
+            commitMessage: commitMessage,
+            commitDescription: commitDescription,
+            createPr: createPR,
+            parentCommit: parentCommit,
+            handle: handle,
+            progress: handler
+        )
+        return CommitInfo(dto)
+    }
 }
 
 func repoUploadFolder(
@@ -270,26 +266,22 @@ func repoUploadFolderStream(
     ignorePatterns: [String]?,
     deletePatterns: [String]?
 ) -> UploadStream {
-    makeOperationStream(
-        handler: StreamingUploadHandler.init,
-        operation: { handle, handler in
-            let dto = try await ffi.uploadFolder(
-                folderPath: folderPath,
-                pathInRepo: pathInRepo,
-                revision: revision,
-                commitMessage: commitMessage,
-                commitDescription: commitDescription,
-                createPr: createPR,
-                allowPatterns: allowPatterns,
-                ignorePatterns: ignorePatterns,
-                deletePatterns: deletePatterns,
-                handle: handle,
-                progress: handler
-            )
-            return CommitInfo(dto)
-        },
-        wrap: UploadStream.init
-    )
+    makeUploadStream { handle, handler in
+        let dto = try await ffi.uploadFolder(
+            folderPath: folderPath,
+            pathInRepo: pathInRepo,
+            revision: revision,
+            commitMessage: commitMessage,
+            commitDescription: commitDescription,
+            createPr: createPR,
+            allowPatterns: allowPatterns,
+            ignorePatterns: ignorePatterns,
+            deletePatterns: deletePatterns,
+            handle: handle,
+            progress: handler
+        )
+        return CommitInfo(dto)
+    }
 }
 
 func repoCreateCommit(
@@ -329,23 +321,19 @@ func repoCreateCommitStream(
     parentCommit: String?
 ) -> UploadStream {
     let operationDTOs = operations.map(\.ffi)
-    return makeOperationStream(
-        handler: StreamingUploadHandler.init,
-        operation: { handle, handler in
-            let dto = try await ffi.createCommit(
-                operations: operationDTOs,
-                commitMessage: commitMessage,
-                commitDescription: commitDescription,
-                revision: revision,
-                createPr: createPR,
-                parentCommit: parentCommit,
-                handle: handle,
-                progress: handler
-            )
-            return CommitInfo(dto)
-        },
-        wrap: UploadStream.init
-    )
+    return makeUploadStream { handle, handler in
+        let dto = try await ffi.createCommit(
+            operations: operationDTOs,
+            commitMessage: commitMessage,
+            commitDescription: commitDescription,
+            revision: revision,
+            createPr: createPR,
+            parentCommit: parentCommit,
+            handle: handle,
+            progress: handler
+        )
+        return CommitInfo(dto)
+    }
 }
 
 // `@unchecked Sendable` on these upload handlers is structurally safe – see
@@ -366,19 +354,15 @@ private final class ClosureUploadHandler: FfiUploadProgressHandler, @unchecked S
     }
 }
 
-/// Bridges the upload `with_foreign` callback into an
-/// `AsyncThrowingStream`. Same threading contract as
-/// `StreamingProgressHandler` on the download side.
-private final class StreamingUploadHandler: FfiUploadProgressHandler, @unchecked Sendable {
-    private let continuation: AsyncThrowingStream<UploadEvent, Error>.Continuation
-
-    init(continuation: AsyncThrowingStream<UploadEvent, Error>.Continuation) {
-        self.continuation = continuation
-    }
-
-    func onEvent(event: UploadEventDto) {
-        continuation.yield(UploadEvent(event))
-    }
+/// Runs an upload and streams its events through ``StreamingUploadHandler``.
+func makeUploadStream(
+    operation: @escaping @Sendable (OperationHandle, FfiUploadProgressHandler) async throws -> CommitInfo
+) -> UploadStream {
+    makeOperationStream(
+        handler: StreamingUploadHandler.init,
+        operation: { try await operation($0, $1) },
+        wrap: UploadStream.init
+    )
 }
 
 /// Internal seam that carries the underlying FFI handle. Used to share

@@ -242,6 +242,13 @@ pub enum HFErrorFFI {
     #[error("Hub response missing required data: {what}")]
     MalformedResponse { what: String, url: Option<String> },
 
+    #[error("Downloaded {actual} bytes of {path}, expected {expected}")]
+    DownloadSizeMismatch {
+        path: String,
+        expected: u64,
+        actual: u64,
+    },
+
     /// User cancelled the operation via `Task.cancel()` or `OperationHandle.cancel()`.
     /// Synthesized at the FFI boundary; not a `hf_hub::HFError` variant.
     #[error("Operation cancelled")]
@@ -268,6 +275,21 @@ impl From<HFError> for HFErrorFFI {
             HFError::AuthRequired { context } => Self::AuthRequired {
                 context: ctx_dto!(context),
             },
+            // hf-hub reports every 404 from most requests, such as commits and new
+            // branches, as a missing repository, even when the Hub says that
+            // something in it is missing.
+            HFError::RepoNotFound {
+                context: Some(context),
+                ..
+            } if matches!(
+                context.error_code.as_deref(),
+                Some("RevisionNotFound" | "EntryNotFound")
+            ) =>
+            {
+                Self::Http {
+                    context: ctx_dto!(context),
+                }
+            }
             HFError::RepoNotFound { repo_id, context } => Self::RepoNotFound {
                 repo_id,
                 context: context.map(|c| ctx_dto!(c)),
@@ -345,6 +367,9 @@ impl From<HFError> for HFErrorFFI {
             HFError::Io(e) => Self::Io {
                 message: e.to_string(),
             },
+            error @ HFError::LocalIo { .. } => Self::Io {
+                message: error.to_string(),
+            },
             HFError::Json(e) => Self::Json {
                 message: e.to_string(),
             },
@@ -360,6 +385,15 @@ impl From<HFError> for HFErrorFFI {
                 message: source.to_string(),
             },
             HFError::MalformedResponse { what, url } => Self::MalformedResponse { what, url },
+            HFError::DownloadSizeMismatch {
+                path,
+                expected,
+                actual,
+            } => Self::DownloadSizeMismatch {
+                path,
+                expected,
+                actual,
+            },
             HFError::Other(message) => Self::Other { message },
             // `hf_hub::HFError` is `#[non_exhaustive]`; future variants land here.
             // Format the `Debug` form so a future variant doesn't lose
@@ -427,6 +461,38 @@ mod tests {
                 assert!(message.contains("synthetic missing"), "got: {message}");
             }
             other => panic!("expected Io, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn from_local_io_preserves_path_and_message() {
+        let err = HFError::LocalIo {
+            path: std::path::PathBuf::from("/tmp/hf-cache/blob"),
+            source: std::io::Error::other("synthetic failure"),
+        };
+        match HFErrorFFI::from(err) {
+            HFErrorFFI::Io { message } => {
+                assert!(message.contains("/tmp/hf-cache/blob"), "got: {message}");
+                assert!(message.contains("synthetic failure"), "got: {message}");
+            }
+            other => panic!("expected Io, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn from_download_size_mismatch_preserves_fields() {
+        let err = HFError::DownloadSizeMismatch {
+            path: "model.bin".to_string(),
+            expected: 10,
+            actual: 7,
+        };
+        match HFErrorFFI::from(err) {
+            HFErrorFFI::DownloadSizeMismatch {
+                path,
+                expected,
+                actual,
+            } => assert_eq!((path.as_str(), expected, actual), ("model.bin", 10, 7)),
+            other => panic!("expected DownloadSizeMismatch, got {other:?}"),
         }
     }
 

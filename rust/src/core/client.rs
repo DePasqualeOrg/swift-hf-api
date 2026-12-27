@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use futures::TryStreamExt;
 use hf_hub::repository::{RepoTypeDataset, RepoTypeModel};
-use hf_hub::{HFClient, HFClientBuilder};
+use hf_hub::{HFClient, HFClientBuilder, HFError};
 
 use crate::core::auth::{DynTokenProvider, FFITokenProvider, TokenProviderErrorFFI};
 use crate::core::cancellation::OperationHandle;
@@ -402,9 +402,9 @@ impl HFClientFFI {
     /// buffer regardless of how slowly the Swift consumer iterates.
     ///
     /// Cancellation: the listing owns its own [`OperationHandle`]; call
-    /// `cancel()` on the returned object, drop the Swift wrapper, or
-    /// stop iterating – any of these closes the receiving channel and
-    /// the drain task drops the underlying request at its next poll.
+    /// `cancel()` on the returned object or drop the Swift wrapper. Either
+    /// closes the receiving channel, and the drain task drops the
+    /// underlying request at its next poll.
     /// There is no caller-supplied handle.
     #[allow(clippy::too_many_arguments)]
     pub async fn list_models_stream(
@@ -495,8 +495,16 @@ impl HFClientFFI {
     /// in [`HFCacheInfoDTO::warnings`] rather than failing the scan.
     pub async fn scan_cache(&self) -> FFIResult<HFCacheInfoDTO> {
         let client = self.active_client().await?;
-        let info = client.scan_cache().send().await.map_err(HFErrorFFI::from)?;
-        Ok(HFCacheInfoDTO::from(info))
+        match client.scan_cache().send().await {
+            Ok(info) => Ok(HFCacheInfoDTO::from(info)),
+            Err(HFError::CacheNotFound { cache_dir }) => Ok(HFCacheInfoDTO {
+                cache_dir: cache_dir.to_string_lossy().into_owned(),
+                repos: Vec::new(),
+                size_on_disk: 0,
+                warnings: Vec::new(),
+            }),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Create a repository of the given kind. Mirrors `HFClient::create_repository`.

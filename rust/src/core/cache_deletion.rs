@@ -2,169 +2,122 @@
 
 //! Cache deletion surface for the Swift `DeleteCacheStrategy` wrapper.
 //!
-//! The Rust `hf_hub::cache::DeleteCacheStrategy` carries `PathBuf` and
-//! `HashSet<PathBuf>` fields and an `io::Error`-returning `execute` method.
-//! UniFFI can't bridge those directly, so this module re-shapes them as
-//! string-based records and provides two free functions:
-//!
-//! * `compute_delete_cache_strategy` — turn an existing
-//!   `HFCacheInfoDTO` plus a set of commit hashes into the plan.
-//! * `execute_delete_cache_strategy` — apply the plan, returning per-path
-//!   tolerated failures.
+//! `hf_hub::cache::DeleteCacheStrategy` can only be created by `hf-hub`, so
+//! Swift holds it as an opaque handle: `plan_cache_deletion` and
+//! `plan_repository_deletion` create the plan from an `HFCacheInfoDTO`, Swift
+//! reads its paths through `summary`, and `execute` applies it.
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hf_hub::cache::{
-    CachedFileInfo, CachedRepoInfo, CachedRevisionInfo, DeleteCacheStrategy, ExecuteResult,
-    Failure, HFCacheInfo, PathKind,
+    CachedFileInfo, CachedRepoInfo, CachedRevisionInfo, DeleteCacheStrategy, HFCacheInfo,
 };
 
 use crate::core::dto::HFCacheInfoDTO;
+use crate::core::error::{FFIResult, HFErrorFFI};
 
-/// FFI mirror of [`DeleteCacheStrategy`]. All path fields are absolute
-/// filesystem paths encoded as strings; the Swift wrapper reconstructs `URL`
-/// instances.
+/// The paths and size of a planned deletion. Paths are absolute.
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct DeleteCacheStrategyDTO {
+pub struct CacheDeletionSummaryDTO {
     pub expected_freed_size: u64,
     pub blobs: Vec<String>,
     pub refs: Vec<String>,
     pub repos: Vec<String>,
     pub snapshots: Vec<String>,
-    pub locks: Vec<String>,
-    pub missing_revisions: Vec<String>,
 }
 
-/// FFI mirror of [`ExecuteResult`]. `failures` is a flat list of per-path
-/// tolerated outcomes (`NotFound`, `PermissionDenied`); non-tolerated I/O
-/// errors are surfaced as `Err(CacheDeletionErrorFFI::Io)` from
-/// [`execute_delete_cache_strategy`].
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct ExecuteResultDTO {
-    pub failures: Vec<FailureDTO>,
+/// A planned deletion. Nothing is removed until `execute` is called.
+#[derive(Debug, uniffi::Object)]
+pub struct CacheDeletionPlanFFI {
+    strategy: DeleteCacheStrategy,
 }
 
-/// FFI mirror of [`Failure`].
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct FailureDTO {
-    pub path: String,
-    pub kind: PathKindDTO,
-    pub message: String,
-}
-
-/// FFI mirror of [`PathKind`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum PathKindDTO {
-    Repo,
-    Snapshot,
-    Ref,
-    Blob,
-    Locks,
-}
-
-/// Errors surfaced from cache deletion that aren't covered by the per-path
-/// failures list. Currently only non-tolerated I/O errors.
-#[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
-pub enum CacheDeletionErrorFFI {
-    #[error("I/O error during cache deletion: {message}")]
-    Io { message: String },
-}
-
-/// Compute the deletion strategy without touching the filesystem.
-///
-/// The cache snapshot is provided as a DTO (typically the result of
-/// `HFClient::scan_cache` round-tripped through the FFI) so the Swift
-/// wrapper can compute the plan without holding a Rust handle.
+/// Plan the deletion of revisions from a scanned cache.
 #[uniffi::export]
-pub fn compute_delete_cache_strategy(
+pub fn plan_cache_deletion(
     cache_info: HFCacheInfoDTO,
     commit_hashes: Vec<String>,
-) -> DeleteCacheStrategyDTO {
-    let rust_cache_info: HFCacheInfo = (&cache_info).into();
-    let strategy = rust_cache_info.delete_revisions(&commit_hashes);
-    strategy_to_dto(&strategy)
+) -> Arc<CacheDeletionPlanFFI> {
+    let cache_info: HFCacheInfo = (&cache_info).into();
+    Arc::new(CacheDeletionPlanFFI {
+        strategy: cache_info.delete_revisions(commit_hashes),
+    })
 }
 
-/// Apply the strategy to the filesystem.
-///
-/// Per-path tolerated outcomes (`NotFound`, `PermissionDenied`) populate
-/// `ExecuteResultDTO::failures`; non-tolerated I/O errors propagate as
-/// `Err`.
+/// Plan the deletion of the repository folder at `repo_path`, and of no other
+/// repository that shares a commit hash with it.
 #[uniffi::export]
-pub fn execute_delete_cache_strategy(
-    strategy: DeleteCacheStrategyDTO,
-) -> Result<ExecuteResultDTO, CacheDeletionErrorFFI> {
-    let rust_strategy = dto_to_strategy(&strategy);
-    match rust_strategy.execute() {
-        Ok(result) => Ok(execute_result_to_dto(&result)),
-        Err(err) => Err(CacheDeletionErrorFFI::Io {
-            message: err.to_string(),
-        }),
+pub fn plan_repository_deletion(
+    cache_info: HFCacheInfoDTO,
+    repo_path: String,
+) -> Arc<CacheDeletionPlanFFI> {
+    let mut cache_info: HFCacheInfo = (&cache_info).into();
+    cache_info
+        .repos
+        .retain(|repo| repo.repo_path == Path::new(&repo_path));
+    let commit_hashes: Vec<String> = cache_info
+        .repos
+        .iter()
+        .flat_map(|repo| &repo.revisions)
+        .map(|revision| revision.commit_hash.clone())
+        .collect();
+    let mut strategy = cache_info.delete_revisions(commit_hashes);
+    // An interrupted first download leaves a folder without revisions, which
+    // `delete_revisions` can't select.
+    strategy
+        .repos
+        .extend(cache_info.repos.into_iter().map(|repo| repo.repo_path));
+    Arc::new(CacheDeletionPlanFFI { strategy })
+}
+
+#[uniffi::export]
+impl CacheDeletionPlanFFI {
+    pub fn summary(&self) -> CacheDeletionSummaryDTO {
+        CacheDeletionSummaryDTO {
+            expected_freed_size: self.strategy.expected_freed_size,
+            blobs: paths_to_strings(&self.strategy.blobs),
+            refs: paths_to_strings(&self.strategy.refs),
+            repos: paths_to_strings(&self.strategy.repos),
+            snapshots: paths_to_strings(&self.strategy.snapshots),
+        }
+    }
+
+    /// Paths that are already gone or can't be removed for lack of permission
+    /// are skipped; any other I/O error stops the deletion and is returned.
+    /// Returns the planned paths that are not known to be gone.
+    pub fn execute(&self) -> FFIResult<Vec<String>> {
+        let strategy = &self.strategy;
+        strategy.execute().map_err(HFErrorFFI::from)?;
+        Ok([
+            &strategy.repos,
+            &strategy.snapshots,
+            &strategy.refs,
+            &strategy.blobs,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|path| {
+            !matches!(path.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound)
+        })
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect())
     }
 }
 
-fn strategy_to_dto(strategy: &DeleteCacheStrategy) -> DeleteCacheStrategyDTO {
-    DeleteCacheStrategyDTO {
-        expected_freed_size: strategy.expected_freed_size,
-        blobs: paths_to_strings(strategy.blobs.iter()),
-        refs: paths_to_strings(strategy.refs.iter()),
-        repos: paths_to_strings(strategy.repos.iter()),
-        snapshots: paths_to_strings(strategy.snapshots.iter()),
-        locks: paths_to_strings(strategy.locks.iter()),
-        missing_revisions: strategy.missing_revisions.clone(),
-    }
+fn paths_to_strings(paths: &BTreeSet<PathBuf>) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
-fn dto_to_strategy(dto: &DeleteCacheStrategyDTO) -> DeleteCacheStrategy {
-    DeleteCacheStrategy {
-        expected_freed_size: dto.expected_freed_size,
-        blobs: dto.blobs.iter().map(PathBuf::from).collect(),
-        refs: dto.refs.iter().map(PathBuf::from).collect(),
-        repos: dto.repos.iter().map(PathBuf::from).collect(),
-        snapshots: dto.snapshots.iter().map(PathBuf::from).collect(),
-        locks: dto.locks.iter().map(PathBuf::from).collect(),
-        missing_revisions: dto.missing_revisions.clone(),
-    }
-}
-
-fn execute_result_to_dto(result: &ExecuteResult) -> ExecuteResultDTO {
-    ExecuteResultDTO {
-        failures: result.failures.iter().map(failure_to_dto).collect(),
-    }
-}
-
-fn failure_to_dto(failure: &Failure) -> FailureDTO {
-    FailureDTO {
-        path: failure.path.to_string_lossy().into_owned(),
-        kind: path_kind_to_dto(failure.kind),
-        message: failure.error.to_string(),
-    }
-}
-
-fn path_kind_to_dto(kind: PathKind) -> PathKindDTO {
-    match kind {
-        PathKind::Repo => PathKindDTO::Repo,
-        PathKind::Snapshot => PathKindDTO::Snapshot,
-        PathKind::Ref => PathKindDTO::Ref,
-        PathKind::Blob => PathKindDTO::Blob,
-        PathKind::Locks => PathKindDTO::Locks,
-    }
-}
-
-fn paths_to_strings<'a, I>(paths: I) -> Vec<String>
-where
-    I: Iterator<Item = &'a PathBuf>,
-{
-    paths.map(|p| p.to_string_lossy().into_owned()).collect()
-}
-
-// `HFCacheInfoDTO` → `HFCacheInfo` reconstruction. The algorithm only reads
-// `cache_dir`, `repos`, `repo.repo_path`, `repo.revisions`, `repo.size_on_disk`,
-// `revision.commit_hash`, `revision.snapshot_path`, `revision.refs`,
-// `revision.files`, `file.blob_path`, and `file.size_on_disk`. The remaining
-// fields are filled with reasonable defaults (`SystemTime::UNIX_EPOCH`,
-// empty strings) — the algorithm does not consult them.
+// `HFCacheInfoDTO` → `HFCacheInfo` reconstruction. Planning reads the cache
+// directory, repositories, revisions, and files, but not `incomplete_files`
+// or `warnings`, which are left empty.
 impl From<&HFCacheInfoDTO> for HFCacheInfo {
     fn from(dto: &HFCacheInfoDTO) -> Self {
         HFCacheInfo {
@@ -210,7 +163,8 @@ impl From<&HFCacheInfoDTO> for HFCacheInfo {
                 })
                 .collect(),
             size_on_disk: dto.size_on_disk,
-            warnings: dto.warnings.clone(),
+            incomplete_files: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 }

@@ -596,7 +596,7 @@ impl From<HFCacheInfo> for HFCacheInfoDTO {
             cache_dir: c.cache_dir.to_string_lossy().into_owned(),
             repos: c.repos.into_iter().map(Into::into).collect(),
             size_on_disk: c.size_on_disk,
-            warnings: c.warnings,
+            warnings: c.warnings.iter().map(ToString::to_string).collect(),
         }
     }
 }

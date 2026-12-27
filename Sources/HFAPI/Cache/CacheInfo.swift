@@ -6,9 +6,10 @@ import HFAPIFFI
 /// A single file in a cached revision.
 ///
 /// Mirrors `hf_hub::cache::CachedFileInfo`. ``filePath`` is the pointer in
-/// the `snapshots/` tree (a symlink on Unix); ``blobPath`` is the canonical
-/// location of the underlying content under `blobs/`. Both refer to the
-/// same bytes – multiple revisions of the same repo can share a blob.
+/// the `snapshots/` tree (a symlink on Unix); ``blobPath`` is the
+/// repository's entry for the content under `blobs/`, which can itself be a
+/// link into a store that several repositories share. Both refer to the same
+/// bytes – multiple revisions of the same repo can share a blob.
 public struct CachedFileInfo: Sendable, Equatable, Hashable {
     public let fileName: String
     public let filePath: URL
@@ -170,9 +171,13 @@ public enum CacheWarning: Sendable, Equatable, Hashable {
 /// found at ``cacheDirectory`` along with total disk usage and any
 /// warnings emitted during the scan (e.g., dangling snapshot pointers).
 public struct CacheInfo: Sendable, Equatable, Hashable {
+    /// The scanned directory, with symlinks resolved if it exists, so it can
+    /// differ from the path the client was configured with.
     public let cacheDirectory: URL
     public let repos: [CachedRepoInfo]
-    /// Sum of ``CachedRepoInfo/sizeOnDisk`` across all repos.
+    /// Physical size of the cached files. Content that several repos share
+    /// counts once, so this can be smaller than the sum of
+    /// ``CachedRepoInfo/sizeOnDisk``. Partial downloads are not counted.
     public let sizeOnDisk: UInt64
     /// Warnings emitted by the cache walker for entries it could not
     /// fully scan. See ``CacheWarning`` for the recognized kinds plus

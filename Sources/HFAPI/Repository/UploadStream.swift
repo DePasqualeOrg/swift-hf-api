@@ -6,18 +6,21 @@ import HFAPIFFI
 /// Async sequence of ``UploadEvent`` progress notifications for a streaming
 /// upload. Await ``value`` for the resulting ``CommitInfo``.
 ///
-/// Cancellation: call ``cancel()`` to abort the upload, or drop the iterator
-/// early – the underlying `AsyncThrowingStream`'s `onTermination` hook fires
-/// cancellation through to the Rust future.
+/// A slow consumer misses nothing but intermediate progress: unread progress is
+/// merged into one event that keeps every reported file.
+///
+/// Cancellation: call ``cancel()``, or cancel the task that iterates or awaits
+/// ``value``. Leaving the loop early does not stop the upload while the stream
+/// is still referenced.
 public struct UploadStream: AsyncSequence, Sendable {
     public typealias Element = UploadEvent
 
-    let events: AsyncThrowingStream<UploadEvent, Error>
+    let events: AsyncThrowingStream<EventSlot<UploadEvent>, Error>
     let task: Task<CommitInfo, Error>
     private let handle: OperationHandle
 
     init(
-        events: AsyncThrowingStream<UploadEvent, Error>,
+        events: AsyncThrowingStream<EventSlot<UploadEvent>, Error>,
         task: Task<CommitInfo, Error>,
         handle: OperationHandle
     ) {
@@ -26,8 +29,8 @@ public struct UploadStream: AsyncSequence, Sendable {
         self.handle = handle
     }
 
-    public func makeAsyncIterator() -> AsyncThrowingStream<UploadEvent, Error>.AsyncIterator {
-        events.makeAsyncIterator()
+    public func makeAsyncIterator() -> ProgressEventIterator<UploadEvent> {
+        ProgressEventIterator(base: events.makeAsyncIterator())
     }
 
     /// The ``CommitInfo`` for the resulting commit, awaited. Safe to call
@@ -53,8 +56,7 @@ public struct UploadStream: AsyncSequence, Sendable {
         handle.cancel()
     }
 
-    /// True once ``cancel()`` has been called (or the iterator was dropped
-    /// early).
+    /// Whether the upload was cancelled.
     public var isCancelled: Bool {
         handle.isCancelled()
     }

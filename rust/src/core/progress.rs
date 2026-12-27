@@ -67,8 +67,8 @@ pub enum DownloadEventDTO {
     /// byte-count dimensions are reported, mirroring `UploadEventDTO::Progress`:
     /// `bytes_completed`/`total_bytes` track bytes flushed to disk at xorb-write
     /// boundaries (naturally chunky), and `transfer_bytes_completed`/
-    /// `transfer_bytes` track network bytes received from CAS (smooth, the
-    /// right driver for a UI bar).
+    /// `transfer_bytes` track network bytes received from CAS (smooth, but
+    /// `transfer_bytes` grows as blocks are discovered).
     AggregateProgress {
         bytes_completed: u64,
         total_bytes: u64,
@@ -122,11 +122,8 @@ impl From<&DownloadEvent> for DownloadEventDTO {
 ///
 /// **Backpressure note**: the FFI signature has no return value, so when the
 /// Swift `Continuation.yield(_:)` returns `.dropped` (consumer is slower than
-/// the producer) Rust never finds out. For progress events this is fine —
-/// each event carries an absolute byte counter, so a dropped event is
-/// reconstructable from the next one. Consumers wanting strict
-/// every-event-delivery should buffer with `bufferingPolicy: .unbounded` on
-/// the Swift `AsyncStream`.
+/// the producer) Rust never finds out. Totals and per-file changes are reported
+/// only once, so a Swift stream must buffer every event or merge progress.
 #[uniffi::export(with_foreign)]
 pub trait FFIDownloadProgressHandler: Send + Sync {
     fn on_event(&self, event: DownloadEventDTO);
@@ -189,15 +186,31 @@ pub enum UploadEventDTO {
         transfer_bytes_per_sec: Option<f64>,
         files: Vec<FileProgressDTO>,
     },
-    /// Fired once, immediately before the commit API call. Signals that all
-    /// byte transfer is done; the call itself is silent until `Complete`.
+    /// Fired once, before the final commit API call or, for a folder upload
+    /// whose end was not yet known, after the last `CommitCompleted`.
     Committing,
+    /// A folder upload opened its pull request; nothing is committed to it yet.
+    PullRequestOpened {
+        pr_num: u64,
+        pr_url: String,
+    },
+    /// One of a folder upload's commits landed. `commit_index` is 0-based.
+    CommitCompleted {
+        commit_index: u64,
+        commit_oid: Option<String>,
+    },
+    /// A folder upload left files out. Counts are per event.
+    FilesSkipped {
+        unchanged: u64,
+        ignored: u64,
+    },
     Complete,
 }
 
-impl From<&UploadEvent> for UploadEventDTO {
-    fn from(event: &UploadEvent) -> Self {
-        match event {
+impl UploadEventDTO {
+    /// `None` for an event that upstream added after this mirror was written.
+    fn from_upstream(event: &UploadEvent) -> Option<Self> {
+        Some(match event {
             UploadEvent::Start {
                 total_files,
                 total_bytes,
@@ -223,8 +236,24 @@ impl From<&UploadEvent> for UploadEventDTO {
                 files: files.iter().map(FileProgressDTO::from).collect(),
             },
             UploadEvent::Committing => Self::Committing,
+            UploadEvent::PullRequestOpened { pr_num, pr_url } => Self::PullRequestOpened {
+                pr_num: *pr_num,
+                pr_url: pr_url.clone(),
+            },
+            UploadEvent::CommitCompleted {
+                commit_index,
+                commit_oid,
+            } => Self::CommitCompleted {
+                commit_index: *commit_index as u64,
+                commit_oid: commit_oid.clone(),
+            },
+            UploadEvent::FilesSkipped { unchanged, ignored } => Self::FilesSkipped {
+                unchanged: *unchanged as u64,
+                ignored: *ignored as u64,
+            },
             UploadEvent::Complete => Self::Complete,
-        }
+            _ => return None,
+        })
     }
 }
 
@@ -234,6 +263,9 @@ impl From<&UploadEvent> for UploadEventDTO {
 /// [`FFIDownloadProgressHandler::on_event`] – runs on a tokio worker thread,
 /// must not block. The standard implementation just yields to an
 /// `AsyncStream.Continuation` and returns.
+///
+/// A pull request, a commit and skipped files are reported only once, so a Swift
+/// stream must buffer every event or merge progress.
 #[uniffi::export(with_foreign)]
 pub trait FFIUploadProgressHandler: Send + Sync {
     fn on_event(&self, event: UploadEventDTO);
@@ -247,8 +279,10 @@ pub(crate) struct UploadProgressBridge {
 
 impl ProgressHandler for UploadProgressBridge {
     fn on_progress(&self, event: &ProgressEvent) {
-        if let ProgressEvent::Upload(upload) = event {
-            self.inner.on_event(UploadEventDTO::from(upload));
+        if let ProgressEvent::Upload(upload) = event
+            && let Some(dto) = UploadEventDTO::from_upstream(upload)
+        {
+            self.inner.on_event(dto);
         }
     }
 }

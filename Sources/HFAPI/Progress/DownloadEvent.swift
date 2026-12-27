@@ -22,7 +22,7 @@ public enum FileStatus: Sendable, Hashable {
     }
 }
 
-/// Per-file delta carried in ``DownloadEvent/progress(files:)``. Only files whose
+/// One file's progress. In ``DownloadEvent/progress(files:)``, only files whose
 /// status or byte count changed since the previous event appear; consumers
 /// wanting a running per-file view must accumulate state by `filename`.
 public struct FileProgress: Sendable, Hashable {
@@ -59,7 +59,9 @@ public enum DownloadEvent: Sendable, Hashable {
     /// byte-count dimensions are reported: `bytesCompleted`/`totalBytes` track
     /// bytes flushed to disk at xorb-write boundaries (naturally chunky); the
     /// `transferBytes*` triplet tracks network bytes received from CAS (smooth,
-    /// the right driver for a UI bar).
+    /// but `transferBytes` grows as blocks are discovered, so their ratio is
+    /// not the download's progress). Use ``DownloadProgressState`` to drive a
+    /// UI bar.
     case aggregateProgress(
         bytesCompleted: UInt64,
         totalBytes: UInt64,

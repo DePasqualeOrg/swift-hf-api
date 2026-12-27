@@ -115,6 +115,11 @@ public enum HFError: Error, Sendable, Equatable, Hashable {
     case diffParse(message: String)
     case xet(operation: XetOperation, message: String)
     case malformedResponse(what: String, url: String?)
+    /// A downloaded file isn't the size the Hub announced, usually because of a
+    /// network problem. Download it again, with `forceDownload` where the call
+    /// has it. With `localDir`, the damaged file can remain in place until then.
+    /// Not ``isTransient``, since repeating the same call may not be enough.
+    case downloadSizeMismatch(path: String, expected: UInt64, actual: UInt64)
     case cancelled
     /// The dynamic token provider configured via ``Auth/provider(_:)-(_)``
     /// (or wrapped by `HFAPIHubAuth.OAuthClientFactory`) threw. The original
@@ -171,6 +176,8 @@ public enum HFError: Error, Sendable, Equatable, Hashable {
                 .xet(operation: XetOperation(operation), message: message)
             case .MalformedResponse(let what, let url):
                 .malformedResponse(what: what, url: url)
+            case .DownloadSizeMismatch(let path, let expected, let actual):
+                .downloadSizeMismatch(path: path, expected: expected, actual: actual)
             case .Cancelled:
                 .cancelled
             case .TokenProviderFailed(let message):
@@ -241,6 +248,8 @@ extension HFError: LocalizedError {
             "Xet \(operation) failed: \(message)"
         case .malformedResponse(let what, let url):
             "Hub response missing required data: \(what)\(url.map { " (\($0))" } ?? "")"
+        case .downloadSizeMismatch(let path, let expected, let actual):
+            "Downloaded \(actual) bytes of \(path), expected \(expected)"
         case .cancelled:
             "Operation cancelled"
         case .tokenProviderFailed(let message):

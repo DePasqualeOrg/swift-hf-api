@@ -176,31 +176,23 @@ struct ListModelsStreamTests {
             return
         }
 
-        // Consume in a child Task that holds the listing reference.
-        // Cancelling the Task from outside should propagate through
-        // `withTaskCancellationHandler` and fire `stream.cancel()`,
-        // unblocking the awaiting `ffi.next()` and ending iteration.
-        let consumerTask = Task<Int, Error> {
-            var seen = 0
+        // The consumer is cancelled between two items, so a listing that arrives
+        // quickly cannot end first.
+        let (firstItem, continuation) = AsyncStream.makeStream(of: Void.self)
+        let consumerTask = Task {
+            defer { continuation.finish() }
             for try await _ in stream {
-                seen += 1
+                continuation.yield()
+                try? await Task.sleep(for: .seconds(60))
             }
-            return seen
         }
-
-        // Give the consumer time to pull at least one item.
-        try await Task.sleep(for: .milliseconds(200))
+        for await _ in firstItem { break }
         consumerTask.cancel()
-
-        // The task should return promptly (iteration ends when the Rust
-        // drain task drops `tx`). If `withTaskCancellationHandler` wasn't
-        // wired up the consumer would keep pulling pages until the Hub
-        // ran out of `openai-community` models.
         do {
-            _ = try await consumerTask.value
+            try await consumerTask.value
         } catch let error as HFError where error.isTransient {
             return
-        }
+        } catch HFError.cancelled {}
         #expect(stream.isCancelled)
     }
 }

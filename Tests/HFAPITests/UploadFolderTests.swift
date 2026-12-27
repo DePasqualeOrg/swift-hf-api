@@ -106,6 +106,33 @@ struct UploadFolderTests {
         }
     }
 
+    @Test("deletePatterns are relative to pathInRepo and leave files outside it alone")
+    func deletePatternsStayInsidePathInRepo() async throws {
+        guard let ctx = try await MutationTestContext.makeOrSkip(prefix: "folder") else { return }
+        let fresh = try await ctx.makeFreshModelRepo()
+        try await ctx.runWithCleanup(repoID: fresh.repoID) {
+
+            for path in ["old.txt", "sub/old.txt", "sub/nested/old.txt"] {
+                try await fresh.repo.uploadFileBytes(Data("old\n".utf8), pathInRepo: path)
+            }
+            let folder = try makeTempFolder(files: ["new.txt": Data("new\n".utf8)])
+            defer { try? FileManager.default.removeItem(at: folder) }
+
+            try await fresh.repo.uploadFolder(
+                folder,
+                pathInRepo: "sub",
+                commitMessage: "Replace the contents of sub",
+                deletePatterns: ["*.txt"]
+            )
+
+            let paths = Set(try await fresh.repo.listTree(recursive: true).map(entryPath))
+            #expect(paths.contains("old.txt"))
+            #expect(paths.contains("sub/new.txt"))
+            #expect(!paths.contains("sub/old.txt"))
+            #expect(!paths.contains("sub/nested/old.txt"), "`*` also matches `/`")
+        }
+    }
+
     @Test("uploadFolder respects ignorePatterns")
     func ignorePatternsFilter() async throws {
         guard let ctx = try await MutationTestContext.makeOrSkip(prefix: "folder") else { return }

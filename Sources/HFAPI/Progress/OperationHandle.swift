@@ -61,8 +61,9 @@ func cancelOnTaskCancel<T>(
 /// five-step shape:
 ///
 /// 1. Allocate an ``OperationHandle`` for cancellation propagation.
-/// 2. Build an `AsyncThrowingStream` with the requested buffering policy.
-/// 3. Wire `onTermination` so dropping the iterator fires cancellation.
+/// 2. Build an `AsyncThrowingStream` of ``EventSlot``s.
+/// 3. Wire `onTermination` so cancelling the consuming task, or releasing
+///    the stream before it ends, fires cancellation.
 /// 4. Spawn a `Task` that calls the FFI, finishing the continuation on
 ///    completion (success or failure) and mapping `HfErrorFfi` to
 ///    ``HFError`` at the boundary.
@@ -70,7 +71,6 @@ func cancelOnTaskCancel<T>(
 ///    and handle.
 ///
 /// Parameters:
-///   - bufferingPolicy: Buffering policy for the progress-event stream.
 ///   - handler: Synchronously builds the FFI callback object that yields
 ///     into the continuation. Runs once on the calling task before the
 ///     producer `Task` is spawned.
@@ -81,17 +81,15 @@ func cancelOnTaskCancel<T>(
 ///   - wrap: Builds the consumer-facing wrapper from the resulting
 ///     `(events, task, handle)` triple.
 func makeOperationStream<Event, Result, Handler, Stream>(
-    bufferingPolicy: AsyncThrowingStream<Event, Error>.Continuation.BufferingPolicy =
-        .bufferingNewest(2),
-    handler: (AsyncThrowingStream<Event, Error>.Continuation) -> Handler,
+    handler: (AsyncThrowingStream<EventSlot<Event>, Error>.Continuation) -> Handler,
     operation: @escaping @Sendable (OperationHandle, Handler) async throws -> Result,
-    wrap: (AsyncThrowingStream<Event, Error>, Task<Result, Error>, OperationHandle) -> Stream
+    wrap: (AsyncThrowingStream<EventSlot<Event>, Error>, Task<Result, Error>, OperationHandle) -> Stream
 ) -> Stream where Event: Sendable, Result: Sendable, Handler: Sendable {
     let handle = OperationHandle()
-    let (events, continuation) = AsyncThrowingStream<Event, Error>
-        .makeStream(bufferingPolicy: bufferingPolicy)
-    continuation.onTermination = { @Sendable [handle] _ in
-        handle.cancel()
+    let (events, continuation) = AsyncThrowingStream<EventSlot<Event>, Error>
+        .makeStream(bufferingPolicy: .unbounded)
+    continuation.onTermination = { @Sendable [handle] termination in
+        if case .cancelled = termination { handle.cancel() }
     }
 
     let handlerInstance = handler(continuation)

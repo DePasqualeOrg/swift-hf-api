@@ -51,7 +51,7 @@ tracing = "0.1"
 # `macro-scaffolding` is a uniffi default feature (since 0.32.2) that makes the
 # export macros emit the Rust scaffolding; `default-features = false` must
 # re-enable it or every exported item compiles to dead code.
-uniffi = { version = "0.32", default-features = false, features = ["macro-scaffolding", "tokio"] }
+uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding", "tokio"] }
 
 # hf-hub is forked at DePasqualeOrg/hf-hub on `swift-hf-api-patches`. The
 # branch carries the following patches not yet upstream:
@@ -60,21 +60,20 @@ uniffi = { version = "0.32", default-features = false, features = ["macro-scaffo
 #   3. Expose transfer-byte channel on DownloadEvent::AggregateProgress
 #   4. Expose GlobMatcher as a public type
 #   5. Expose repository ID segment validation
-#   6. Add delete_revisions and DeleteCacheStrategy
-#   7. Co-locate the Xet cache with an explicit hub cache_dir
-#   8. Document upstream sync workflow
-#   9. Resume cached Xet downloads and report retained bytes
-#  10. Report network progress during resumable Xet downloads
+#   6. Co-locate the Xet cache with an explicit hub cache_dir
+#   7. Document upstream sync workflow
+#   8. Resume cached Xet downloads and report retained bytes
+#   9. Report network progress during resumable Xet downloads
 # Per-platform TLS: native-tls on Apple (Security.framework, no rustls
 # bundle), rustls-tls on Linux (no system OpenSSL ABI dependency). Upstream
 # hf-hub's `native-tls`/`rustls-tls` features select the backend for both
 # reqwest and hf-xet.
 # See docs/upstream-patches.md for the full policy and refresh protocol.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-hf-hub = { git = "https://github.com/DePasqualeOrg/hf-hub", rev = "6666668467f997041246ba54634a256b40bcee75", default-features = false, features = ["native-tls"] }
+hf-hub = { git = "https://github.com/DePasqualeOrg/hf-hub", rev = "5a8639e3d1439e6add08bca7ad02bc4ae423a609", default-features = false, features = ["native-tls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-hf-hub = { git = "https://github.com/DePasqualeOrg/hf-hub", rev = "6666668467f997041246ba54634a256b40bcee75", default-features = false, features = ["rustls-tls"] }
+hf-hub = { git = "https://github.com/DePasqualeOrg/hf-hub", rev = "5a8639e3d1439e6add08bca7ad02bc4ae423a609", default-features = false, features = ["rustls-tls"] }
 
 [features]
 # Enables the `uniffi-bindgen-swift` binary entry point. Activates `cargo-metadata`
@@ -104,21 +103,20 @@ strip = "none"
 #
 # xet-core is forked at DePasqualeOrg/xet-core on `swift-hf-api-patches`.
 # The branch carries these runtime patches:
-#   1. Finalize download progress totals together
-#      Stops the logical-byte total being finalized ahead of the transfer
-#      total, which made progress bars overshoot and pin near 100%.
-#   2. Expose streaming download network progress
+#   1. Expose streaming download network progress
+#   2. Update sysinfo to 0.40 (huggingface/xet-core#1148), without which iOS
+#      needs an old libc. Drop it once upstream merges the pull request.
 [patch.crates-io]
-uniffi = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "4412e46aed39ac912949c1d4925ffeba27af89bd" }
-uniffi_bindgen = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "4412e46aed39ac912949c1d4925ffeba27af89bd" }
-uniffi_core = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "4412e46aed39ac912949c1d4925ffeba27af89bd" }
-uniffi_macros = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "4412e46aed39ac912949c1d4925ffeba27af89bd" }
-uniffi_meta = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "4412e46aed39ac912949c1d4925ffeba27af89bd" }
-uniffi_pipeline = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "4412e46aed39ac912949c1d4925ffeba27af89bd" }
-uniffi_udl = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "4412e46aed39ac912949c1d4925ffeba27af89bd" }
-uniffi_internal_macros = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "4412e46aed39ac912949c1d4925ffeba27af89bd" }
-hf-xet = { git = "https://github.com/DePasqualeOrg/xet-core", rev = "8b1214293463f926a7250048f5f39e0b003c2ac4" }
-xet-client = { git = "https://github.com/DePasqualeOrg/xet-core", rev = "8b1214293463f926a7250048f5f39e0b003c2ac4" }
-xet-runtime = { git = "https://github.com/DePasqualeOrg/xet-core", rev = "8b1214293463f926a7250048f5f39e0b003c2ac4" }
-xet-data = { git = "https://github.com/DePasqualeOrg/xet-core", rev = "8b1214293463f926a7250048f5f39e0b003c2ac4" }
-xet-core-structures = { git = "https://github.com/DePasqualeOrg/xet-core", rev = "8b1214293463f926a7250048f5f39e0b003c2ac4" }
+uniffi = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "c885906cf58750a4631ebc77a0256f8c873e4ec7" }
+uniffi_bindgen = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "c885906cf58750a4631ebc77a0256f8c873e4ec7" }
+uniffi_core = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "c885906cf58750a4631ebc77a0256f8c873e4ec7" }
+uniffi_macros = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "c885906cf58750a4631ebc77a0256f8c873e4ec7" }
+uniffi_meta = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "c885906cf58750a4631ebc77a0256f8c873e4ec7" }
+uniffi_pipeline = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "c885906cf58750a4631ebc77a0256f8c873e4ec7" }
+uniffi_udl = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "c885906cf58750a4631ebc77a0256f8c873e4ec7" }
+uniffi_internal_macros = { git = "https://github.com/DePasqualeOrg/uniffi-rs.git", rev = "c885906cf58750a4631ebc77a0256f8c873e4ec7" }
+hf-xet = { git = "https://github.com/DePasqualeOrg/xet-core", rev = "b7a5561b8c9b9758bb1a1e3194a4c7c08ebef1c7" }
+xet-client = { git = "https://github.com/DePasqualeOrg/xet-core", rev = "b7a5561b8c9b9758bb1a1e3194a4c7c08ebef1c7" }
+xet-runtime = { git = "https://github.com/DePasqualeOrg/xet-core", rev = "b7a5561b8c9b9758bb1a1e3194a4c7c08ebef1c7" }
+xet-data = { git = "https://github.com/DePasqualeOrg/xet-core", rev = "b7a5561b8c9b9758bb1a1e3194a4c7c08ebef1c7" }
+xet-core-structures = { git = "https://github.com/DePasqualeOrg/xet-core", rev = "b7a5561b8c9b9758bb1a1e3194a4c7c08ebef1c7" }

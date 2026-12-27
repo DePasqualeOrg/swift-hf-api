@@ -101,10 +101,10 @@ extension HFClient {
     /// only advanced when the consumer asks, so memory is bounded
     /// regardless of how slowly the consumer iterates.
     ///
-    /// Cancellation: breaking out of the iterator, calling
-    /// ``ModelInfoListing/cancel()``, or letting the enclosing `Task`
-    /// finish all close the channel; the Rust drain task drops the
-    /// in-flight request at its next `tokio::select!` poll.
+    /// Cancellation: calling ``ModelInfoListing/cancel()``, cancelling the
+    /// enclosing `Task`, or releasing the listing closes the channel; the
+    /// Rust drain task drops the in-flight request at its next
+    /// `tokio::select!` poll.
     ///
     /// Use this form when the result set might be large (the Hub has
     /// hundreds of thousands of models) or when you only want the first
@@ -221,10 +221,9 @@ private func unsignedLimit(_ value: Int) throws -> UInt64 {
 /// capacity-1 channel, so the upstream Hub pagination only advances when
 /// the consumer asks – memory is bounded regardless of consumer speed.
 ///
-/// Cancellation: dropping the iterator (or the listing itself), calling
-/// ``cancel()`` explicitly, or cancelling the enclosing `Task` all
-/// trigger the Rust drain task to drop the in-flight request at its
-/// next `tokio::select!` poll.
+/// Cancellation: calling ``cancel()``, cancelling the enclosing `Task`, or
+/// releasing the listing triggers the Rust drain task to drop the in-flight
+/// request at its next `tokio::select!` poll.
 public struct ModelInfoListing: AsyncSequence, Sendable {
     public typealias Element = ModelInfo
 

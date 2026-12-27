@@ -144,10 +144,10 @@ struct BranchTagTests {
             do {
                 try await model.repo.createBranch(branchName, revision: bogus)
                 Issue.record("expected createBranch with bogus revision to throw")
-            } catch HFError.revisionNotFound, HFError.entryNotFound, HFError.http,
-                HFError.request, HFError.conflict
-            {
-                // expected – Hub rejects the unresolvable revision
+            } catch HFError.http(let context) {
+                #expect(context.errorCode == "RevisionNotFound")
+            } catch let error as HFError where error.isTransient {
+                return
             } catch {
                 Issue.record("unexpected error variant: \(error)")
             }

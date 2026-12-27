@@ -175,7 +175,7 @@ let package = Package(
         ),
         .testTarget(
             name: "HFAPITests",
-            dependencies: ["HFAPI"]
+            dependencies: ["HFAPI", "HFAPIFFI"]
         ),
         .testTarget(
             name: "HFAPIOAuthTests",

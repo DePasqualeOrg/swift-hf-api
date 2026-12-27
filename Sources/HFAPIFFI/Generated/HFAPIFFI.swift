@@ -14,8 +14,8 @@ import Foundation
 
 fileprivate extension RustBuffer {
     // Allocate a new buffer, copying the contents of a `UInt8` array.
-    init(bytes: [UInt8]) {
-        let rbuf = bytes.withUnsafeBufferPointer { ptr in
+    init(uniffiBytes: [UInt8]) {
+        let rbuf = uniffiBytes.withUnsafeBufferPointer { ptr in
             RustBuffer.from(ptr)
         }
         self.init(capacity: rbuf.capacity, len: rbuf.len, data: rbuf.data)
@@ -282,7 +282,7 @@ extension FfiConverterRustBuffer {
     static func lower(_ value: SwiftType) -> RustBuffer {
           var writer = createWriter()
           write(value, into: &writer)
-          return RustBuffer(bytes: writer)
+          return RustBuffer(uniffiBytes: writer)
     }
 }
 // An error type for FFI errors. These errors occur at the UniFFI level, not
@@ -647,6 +647,150 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
         writeBytes(&buf, value)
     }
 }
+
+
+
+
+/**
+ * A planned deletion. Nothing is removed until `execute` is called.
+ */
+public protocol CacheDeletionPlanFfiProtocol: AnyObject, Sendable {
+    
+    /**
+     * Paths that are already gone or can't be removed for lack of permission
+     * are skipped; any other I/O error stops the deletion and is returned.
+     * Returns the planned paths that are not known to be gone.
+     */
+    func execute() throws  -> [String]
+    
+    func summary()  -> CacheDeletionSummaryDto
+    
+}
+/**
+ * A planned deletion. Nothing is removed until `execute` is called.
+ */
+open class CacheDeletionPlanFfi: CacheDeletionPlanFfiProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_hf_api_rust_fn_clone_cachedeletionplanffi(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_hf_api_rust_fn_free_cachedeletionplanffi(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Paths that are already gone or can't be removed for lack of permission
+     * are skipped; any other I/O error stops the deletion and is returned.
+     * Returns the planned paths that are not known to be gone.
+     */
+open func execute()throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeHFErrorFFI_lift) {
+        uniffiCallStatus in
+    uniffi_hf_api_rust_fn_method_cachedeletionplanffi_execute(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func summary() -> CacheDeletionSummaryDto  {
+    return try!  FfiConverterTypeCacheDeletionSummaryDTO_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_hf_api_rust_fn_method_cachedeletionplanffi_summary(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+struct FfiConverterTypeCacheDeletionPlanFFI: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = CacheDeletionPlanFfi
+
+    public static func lift(_ handle: UInt64) throws -> CacheDeletionPlanFfi {
+        return CacheDeletionPlanFfi(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: CacheDeletionPlanFfi) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CacheDeletionPlanFfi {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: CacheDeletionPlanFfi, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+func FfiConverterTypeCacheDeletionPlanFFI_lift(_ handle: UInt64) throws -> CacheDeletionPlanFfi {
+    return try FfiConverterTypeCacheDeletionPlanFFI.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable func FfiConverterTypeCacheDeletionPlanFFI_lower(_ value: CacheDeletionPlanFfi) -> UInt64 {
+    return FfiConverterTypeCacheDeletionPlanFFI.lower(value)
+}
+
+
 
 
 
@@ -1046,11 +1190,8 @@ func FfiConverterTypeFFIByteChunkHandler_lift(_ handle: UInt64) throws -> FfiByt
  *
  * **Backpressure note**: the FFI signature has no return value, so when the
  * Swift `Continuation.yield(_:)` returns `.dropped` (consumer is slower than
- * the producer) Rust never finds out. For progress events this is fine —
- * each event carries an absolute byte counter, so a dropped event is
- * reconstructable from the next one. Consumers wanting strict
- * every-event-delivery should buffer with `bufferingPolicy: .unbounded` on
- * the Swift `AsyncStream`.
+ * the producer) Rust never finds out. Totals and per-file changes are reported
+ * only once, so a Swift stream must buffer every event or merge progress.
  */
 public protocol FfiDownloadProgressHandler: AnyObject, Sendable {
     
@@ -1067,11 +1208,8 @@ public protocol FfiDownloadProgressHandler: AnyObject, Sendable {
  *
  * **Backpressure note**: the FFI signature has no return value, so when the
  * Swift `Continuation.yield(_:)` returns `.dropped` (consumer is slower than
- * the producer) Rust never finds out. For progress events this is fine —
- * each event carries an absolute byte counter, so a dropped event is
- * reconstructable from the next one. Consumers wanting strict
- * every-event-delivery should buffer with `bufferingPolicy: .unbounded` on
- * the Swift `AsyncStream`.
+ * the producer) Rust never finds out. Totals and per-file changes are reported
+ * only once, so a Swift stream must buffer every event or merge progress.
  */
 open class FfiDownloadProgressHandlerImpl: FfiDownloadProgressHandler, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -1680,6 +1818,9 @@ func FfiConverterTypeFFITokenProvider_lift(_ handle: UInt64) throws -> FfiTokenP
  * [`FFIDownloadProgressHandler::on_event`] – runs on a tokio worker thread,
  * must not block. The standard implementation just yields to an
  * `AsyncStream.Continuation` and returns.
+ *
+ * A pull request, a commit and skipped files are reported only once, so a Swift
+ * stream must buffer every event or merge progress.
  */
 public protocol FfiUploadProgressHandler: AnyObject, Sendable {
     
@@ -1693,6 +1834,9 @@ public protocol FfiUploadProgressHandler: AnyObject, Sendable {
  * [`FFIDownloadProgressHandler::on_event`] – runs on a tokio worker thread,
  * must not block. The standard implementation just yields to an
  * `AsyncStream.Continuation` and returns.
+ *
+ * A pull request, a commit and skipped files are reported only once, so a Swift
+ * stream must buffer every event or merge progress.
  */
 open class FfiUploadProgressHandlerImpl: FfiUploadProgressHandler, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -1954,9 +2098,9 @@ public protocol HfClientFfiProtocol: AnyObject, Sendable {
      * buffer regardless of how slowly the Swift consumer iterates.
      *
      * Cancellation: the listing owns its own [`OperationHandle`]; call
-     * `cancel()` on the returned object, drop the Swift wrapper, or
-     * stop iterating – any of these closes the receiving channel and
-     * the drain task drops the underlying request at its next poll.
+     * `cancel()` on the returned object or drop the Swift wrapper. Either
+     * closes the receiving channel, and the drain task drops the
+     * underlying request at its next poll.
      * There is no caller-supplied handle.
      */
     func listModelsStream(search: String?, author: String?, filter: String?, sort: String?, pipelineTag: String?, full: Bool?, cardData: Bool?, fetchConfig: Bool?, limit: UInt64?) async throws  -> ModelInfoListingFfi
@@ -2237,9 +2381,9 @@ open func listModels(search: String?, author: String?, filter: String?, sort: St
      * buffer regardless of how slowly the Swift consumer iterates.
      *
      * Cancellation: the listing owns its own [`OperationHandle`]; call
-     * `cancel()` on the returned object, drop the Swift wrapper, or
-     * stop iterating – any of these closes the receiving channel and
-     * the drain task drops the underlying request at its next poll.
+     * `cancel()` on the returned object or drop the Swift wrapper. Either
+     * closes the receiving channel, and the drain task drops the
+     * underlying request at its next poll.
      * There is no caller-supplied handle.
      */
 open func listModelsStream(search: String?, author: String?, filter: String?, sort: String?, pipelineTag: String?, full: Bool?, cardData: Bool?, fetchConfig: Bool?, limit: UInt64?)async throws  -> ModelInfoListingFfi  {
@@ -2566,11 +2710,12 @@ public protocol HfRepositoryFfiProtocol: AnyObject, Sendable {
     func uploadFile(source: UploadSourceDto, pathInRepo: String, revision: String?, commitMessage: String?, commitDescription: String?, createPr: Bool, parentCommit: String?, handle: OperationHandle?, progress: FfiUploadProgressHandler?) async throws  -> CommitInfoDto
     
     /**
-     * Recursively upload every file under a local folder in a single commit.
-     * Mirrors `HFRepository::upload_folder`. The optional `allow_patterns` /
+     * Recursively upload every file under a local folder, in as many commits
+     * as it needs; the result describes the last. Mirrors
+     * `HFRepository::upload_folder`. The optional `allow_patterns` /
      * `ignore_patterns` globs are matched against each discovered file's path
-     * relative to `folder_path`. `delete_patterns` matches against existing
-     * remote paths relative to repo root.
+     * relative to `folder_path`. `delete_patterns` matches remote files
+     * under `path_in_repo`, by their path relative to it.
      */
     func uploadFolder(folderPath: String, pathInRepo: String?, revision: String?, commitMessage: String?, commitDescription: String?, createPr: Bool, allowPatterns: [String]?, ignorePatterns: [String]?, deletePatterns: [String]?, handle: OperationHandle?, progress: FfiUploadProgressHandler?) async throws  -> CommitInfoDto
     
@@ -3156,11 +3301,12 @@ open func uploadFile(source: UploadSourceDto, pathInRepo: String, revision: Stri
 }
     
     /**
-     * Recursively upload every file under a local folder in a single commit.
-     * Mirrors `HFRepository::upload_folder`. The optional `allow_patterns` /
+     * Recursively upload every file under a local folder, in as many commits
+     * as it needs; the result describes the last. Mirrors
+     * `HFRepository::upload_folder`. The optional `allow_patterns` /
      * `ignore_patterns` globs are matched against each discovered file's path
-     * relative to `folder_path`. `delete_patterns` matches against existing
-     * remote paths relative to repo root.
+     * relative to `folder_path`. `delete_patterns` matches remote files
+     * under `path_in_repo`, by their path relative to it.
      */
 open func uploadFolder(folderPath: String, pathInRepo: String?, revision: String?, commitMessage: String?, commitDescription: String?, createPr: Bool, allowPatterns: [String]?, ignorePatterns: [String]?, deletePatterns: [String]?, handle: OperationHandle?, progress: FfiUploadProgressHandler?)async throws  -> CommitInfoDto  {
     return
@@ -3686,6 +3832,77 @@ func FfiConverterTypeBlobSecurityInfoDTO_lift(_ buf: RustBuffer) throws -> BlobS
 #endif
 @Sendable func FfiConverterTypeBlobSecurityInfoDTO_lower(_ value: BlobSecurityInfoDto) -> RustBuffer {
     return FfiConverterTypeBlobSecurityInfoDTO.lower(value)
+}
+
+
+/**
+ * The paths and size of a planned deletion. Paths are absolute.
+ */
+public struct CacheDeletionSummaryDto: Equatable, Hashable {
+    public var expectedFreedSize: UInt64
+    public var blobs: [String]
+    public var refs: [String]
+    public var repos: [String]
+    public var snapshots: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(expectedFreedSize: UInt64, blobs: [String], refs: [String], repos: [String], snapshots: [String]) {
+        self.expectedFreedSize = expectedFreedSize
+        self.blobs = blobs
+        self.refs = refs
+        self.repos = repos
+        self.snapshots = snapshots
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CacheDeletionSummaryDto: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+struct FfiConverterTypeCacheDeletionSummaryDTO: FfiConverterRustBuffer {
+    typealias FfiType = RustBuffer
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CacheDeletionSummaryDto {
+        return
+            try CacheDeletionSummaryDto(
+                expectedFreedSize: FfiConverterUInt64.read(from: &buf), 
+                blobs: FfiConverterSequenceString.read(from: &buf), 
+                refs: FfiConverterSequenceString.read(from: &buf), 
+                repos: FfiConverterSequenceString.read(from: &buf), 
+                snapshots: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CacheDeletionSummaryDto, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.expectedFreedSize, into: &buf)
+        FfiConverterSequenceString.write(value.blobs, into: &buf)
+        FfiConverterSequenceString.write(value.refs, into: &buf)
+        FfiConverterSequenceString.write(value.repos, into: &buf)
+        FfiConverterSequenceString.write(value.snapshots, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+func FfiConverterTypeCacheDeletionSummaryDTO_lift(_ buf: RustBuffer) throws -> CacheDeletionSummaryDto {
+    return try FfiConverterTypeCacheDeletionSummaryDTO.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable func FfiConverterTypeCacheDeletionSummaryDTO_lower(_ value: CacheDeletionSummaryDto) -> RustBuffer {
+    return FfiConverterTypeCacheDeletionSummaryDTO.lower(value)
 }
 
 
@@ -4225,208 +4442,6 @@ func FfiConverterTypeDatasetInfoDTO_lift(_ buf: RustBuffer) throws -> DatasetInf
 #endif
 @Sendable func FfiConverterTypeDatasetInfoDTO_lower(_ value: DatasetInfoDto) -> RustBuffer {
     return FfiConverterTypeDatasetInfoDTO.lower(value)
-}
-
-
-/**
- * FFI mirror of [`DeleteCacheStrategy`]. All path fields are absolute
- * filesystem paths encoded as strings; the Swift wrapper reconstructs `URL`
- * instances.
- */
-public struct DeleteCacheStrategyDto: Equatable, Hashable {
-    public var expectedFreedSize: UInt64
-    public var blobs: [String]
-    public var refs: [String]
-    public var repos: [String]
-    public var snapshots: [String]
-    public var locks: [String]
-    public var missingRevisions: [String]
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(expectedFreedSize: UInt64, blobs: [String], refs: [String], repos: [String], snapshots: [String], locks: [String], missingRevisions: [String]) {
-        self.expectedFreedSize = expectedFreedSize
-        self.blobs = blobs
-        self.refs = refs
-        self.repos = repos
-        self.snapshots = snapshots
-        self.locks = locks
-        self.missingRevisions = missingRevisions
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension DeleteCacheStrategyDto: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-struct FfiConverterTypeDeleteCacheStrategyDTO: FfiConverterRustBuffer {
-    typealias FfiType = RustBuffer
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DeleteCacheStrategyDto {
-        return
-            try DeleteCacheStrategyDto(
-                expectedFreedSize: FfiConverterUInt64.read(from: &buf), 
-                blobs: FfiConverterSequenceString.read(from: &buf), 
-                refs: FfiConverterSequenceString.read(from: &buf), 
-                repos: FfiConverterSequenceString.read(from: &buf), 
-                snapshots: FfiConverterSequenceString.read(from: &buf), 
-                locks: FfiConverterSequenceString.read(from: &buf), 
-                missingRevisions: FfiConverterSequenceString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: DeleteCacheStrategyDto, into buf: inout [UInt8]) {
-        FfiConverterUInt64.write(value.expectedFreedSize, into: &buf)
-        FfiConverterSequenceString.write(value.blobs, into: &buf)
-        FfiConverterSequenceString.write(value.refs, into: &buf)
-        FfiConverterSequenceString.write(value.repos, into: &buf)
-        FfiConverterSequenceString.write(value.snapshots, into: &buf)
-        FfiConverterSequenceString.write(value.locks, into: &buf)
-        FfiConverterSequenceString.write(value.missingRevisions, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-func FfiConverterTypeDeleteCacheStrategyDTO_lift(_ buf: RustBuffer) throws -> DeleteCacheStrategyDto {
-    return try FfiConverterTypeDeleteCacheStrategyDTO.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable func FfiConverterTypeDeleteCacheStrategyDTO_lower(_ value: DeleteCacheStrategyDto) -> RustBuffer {
-    return FfiConverterTypeDeleteCacheStrategyDTO.lower(value)
-}
-
-
-/**
- * FFI mirror of [`ExecuteResult`]. `failures` is a flat list of per-path
- * tolerated outcomes (`NotFound`, `PermissionDenied`); non-tolerated I/O
- * errors are surfaced as `Err(CacheDeletionErrorFFI::Io)` from
- * [`execute_delete_cache_strategy`].
- */
-public struct ExecuteResultDto: Equatable, Hashable {
-    public var failures: [FailureDto]
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(failures: [FailureDto]) {
-        self.failures = failures
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension ExecuteResultDto: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-struct FfiConverterTypeExecuteResultDTO: FfiConverterRustBuffer {
-    typealias FfiType = RustBuffer
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ExecuteResultDto {
-        return
-            try ExecuteResultDto(
-                failures: FfiConverterSequenceTypeFailureDTO.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: ExecuteResultDto, into buf: inout [UInt8]) {
-        FfiConverterSequenceTypeFailureDTO.write(value.failures, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-func FfiConverterTypeExecuteResultDTO_lift(_ buf: RustBuffer) throws -> ExecuteResultDto {
-    return try FfiConverterTypeExecuteResultDTO.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable func FfiConverterTypeExecuteResultDTO_lower(_ value: ExecuteResultDto) -> RustBuffer {
-    return FfiConverterTypeExecuteResultDTO.lower(value)
-}
-
-
-/**
- * FFI mirror of [`Failure`].
- */
-public struct FailureDto: Equatable, Hashable {
-    public var path: String
-    public var kind: PathKindDto
-    public var message: String
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(path: String, kind: PathKindDto, message: String) {
-        self.path = path
-        self.kind = kind
-        self.message = message
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension FailureDto: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-struct FfiConverterTypeFailureDTO: FfiConverterRustBuffer {
-    typealias FfiType = RustBuffer
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FailureDto {
-        return
-            try FailureDto(
-                path: FfiConverterString.read(from: &buf), 
-                kind: FfiConverterTypePathKindDTO.read(from: &buf), 
-                message: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: FailureDto, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.path, into: &buf)
-        FfiConverterTypePathKindDTO.write(value.kind, into: &buf)
-        FfiConverterString.write(value.message, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-func FfiConverterTypeFailureDTO_lift(_ buf: RustBuffer) throws -> FailureDto {
-    return try FfiConverterTypeFailureDTO.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable func FfiConverterTypeFailureDTO_lower(_ value: FailureDto) -> RustBuffer {
-    return FfiConverterTypeFailureDTO.lower(value)
 }
 
 
@@ -5975,86 +5990,6 @@ func FfiConverterTypeUserDTO_lift(_ buf: RustBuffer) throws -> UserDto {
 
 
 /**
- * Errors surfaced from cache deletion that aren't covered by the per-path
- * failures list. Currently only non-tolerated I/O errors.
- */
-public 
-enum CacheDeletionErrorFfi: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
-
-    
-    
-    case Io(message: String
-    )
-
-    
-
-    
-
-    
-    public var errorDescription: String? {
-        String(reflecting: self)
-    }
-    
-}
-
-#if compiler(>=6)
-extension CacheDeletionErrorFfi: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-struct FfiConverterTypeCacheDeletionErrorFFI: FfiConverterRustBuffer {
-    typealias FfiType = RustBuffer
-    typealias SwiftType = CacheDeletionErrorFfi
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CacheDeletionErrorFfi {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-
-        
-
-        
-        case 1: return .Io(
-            message: try FfiConverterString.read(from: &buf)
-            )
-
-         default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: CacheDeletionErrorFfi, into buf: inout [UInt8]) {
-        switch value {
-
-        
-
-        
-        
-        case let .Io(message):
-            writeInt(&buf, Int32(1))
-            FfiConverterString.write(message, into: &buf)
-            
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-func FfiConverterTypeCacheDeletionErrorFFI_lift(_ buf: RustBuffer) throws -> CacheDeletionErrorFfi {
-    return try FfiConverterTypeCacheDeletionErrorFFI.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable func FfiConverterTypeCacheDeletionErrorFFI_lower(_ value: CacheDeletionErrorFfi) -> RustBuffer {
-    return FfiConverterTypeCacheDeletionErrorFFI.lower(value)
-}
-
-
-/**
  * FFI mirror of [`hf_hub::repository::CommitOperation`].
  *
  * `Add` carries the destination path in the repo and the content source
@@ -6156,8 +6091,8 @@ public enum DownloadEventDto: Equatable, Hashable {
      * byte-count dimensions are reported, mirroring `UploadEventDTO::Progress`:
      * `bytes_completed`/`total_bytes` track bytes flushed to disk at xorb-write
      * boundaries (naturally chunky), and `transfer_bytes_completed`/
-     * `transfer_bytes` track network bytes received from CAS (smooth, the
-     * right driver for a UI bar).
+     * `transfer_bytes` track network bytes received from CAS (smooth, but
+     * `transfer_bytes` grows as blocks are discovered).
      */
     case aggregateProgress(bytesCompleted: UInt64, totalBytes: UInt64, bytesPerSec: Double?, transferBytesCompleted: UInt64, transferBytes: UInt64, transferBytesPerSec: Double?
     )
@@ -6713,6 +6648,8 @@ enum HfErrorFfi: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
     )
     case MalformedResponse(what: String, url: String?
     )
+    case DownloadSizeMismatch(path: String, expected: UInt64, actual: UInt64
+    )
     /**
      * User cancelled the operation via `Task.cancel()` or `OperationHandle.cancel()`.
      * Synthesized at the FFI boundary; not a `hf_hub::HFError` variant.
@@ -6823,11 +6760,16 @@ struct FfiConverterTypeHFErrorFFI: FfiConverterRustBuffer {
             what: try FfiConverterString.read(from: &buf), 
             url: try FfiConverterOptionString.read(from: &buf)
             )
-        case 20: return .Cancelled
-        case 21: return .TokenProviderFailed(
+        case 20: return .DownloadSizeMismatch(
+            path: try FfiConverterString.read(from: &buf), 
+            expected: try FfiConverterUInt64.read(from: &buf), 
+            actual: try FfiConverterUInt64.read(from: &buf)
+            )
+        case 21: return .Cancelled
+        case 22: return .TokenProviderFailed(
             message: try FfiConverterString.read(from: &buf)
             )
-        case 22: return .Other(
+        case 23: return .Other(
             message: try FfiConverterString.read(from: &buf)
             )
 
@@ -6946,17 +6888,24 @@ struct FfiConverterTypeHFErrorFFI: FfiConverterRustBuffer {
             FfiConverterOptionString.write(url, into: &buf)
             
         
-        case .Cancelled:
+        case let .DownloadSizeMismatch(path,expected,actual):
             writeInt(&buf, Int32(20))
+            FfiConverterString.write(path, into: &buf)
+            FfiConverterUInt64.write(expected, into: &buf)
+            FfiConverterUInt64.write(actual, into: &buf)
+            
+        
+        case .Cancelled:
+            writeInt(&buf, Int32(21))
         
         
         case let .TokenProviderFailed(message):
-            writeInt(&buf, Int32(21))
+            writeInt(&buf, Int32(22))
             FfiConverterString.write(message, into: &buf)
             
         
         case let .Other(message):
-            writeInt(&buf, Int32(22))
+            writeInt(&buf, Int32(23))
             FfiConverterString.write(message, into: &buf)
             
         }
@@ -6977,97 +6926,6 @@ func FfiConverterTypeHFErrorFFI_lift(_ buf: RustBuffer) throws -> HfErrorFfi {
 @Sendable func FfiConverterTypeHFErrorFFI_lower(_ value: HfErrorFfi) -> RustBuffer {
     return FfiConverterTypeHFErrorFFI.lower(value)
 }
-
-
-/**
- * FFI mirror of [`PathKind`].
- */
-
-public enum PathKindDto: Equatable, Hashable {
-    
-    case repo
-    case snapshot
-    case ref
-    case blob
-    case locks
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension PathKindDto: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-struct FfiConverterTypePathKindDTO: FfiConverterRustBuffer {
-    typealias FfiType = RustBuffer
-    typealias SwiftType = PathKindDto
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PathKindDto {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .repo
-        
-        case 2: return .snapshot
-        
-        case 3: return .ref
-        
-        case 4: return .blob
-        
-        case 5: return .locks
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: PathKindDto, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .repo:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .snapshot:
-            writeInt(&buf, Int32(2))
-        
-        
-        case .ref:
-            writeInt(&buf, Int32(3))
-        
-        
-        case .blob:
-            writeInt(&buf, Int32(4))
-        
-        
-        case .locks:
-            writeInt(&buf, Int32(5))
-        
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-func FfiConverterTypePathKindDTO_lift(_ buf: RustBuffer) throws -> PathKindDto {
-    return try FfiConverterTypePathKindDTO.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable func FfiConverterTypePathKindDTO_lower(_ value: PathKindDto) -> RustBuffer {
-    return FfiConverterTypePathKindDTO.lower(value)
-}
-
 
 
 /**
@@ -7665,10 +7523,25 @@ public enum UploadEventDto: Equatable, Hashable {
     case progress(bytesCompleted: UInt64, totalBytes: UInt64, bytesPerSec: Double?, transferBytesCompleted: UInt64, transferBytes: UInt64, transferBytesPerSec: Double?, files: [FileProgressDto]
     )
     /**
-     * Fired once, immediately before the commit API call. Signals that all
-     * byte transfer is done; the call itself is silent until `Complete`.
+     * Fired once, before the final commit API call or, for a folder upload
+     * whose end was not yet known, after the last `CommitCompleted`.
      */
     case committing
+    /**
+     * A folder upload opened its pull request; nothing is committed to it yet.
+     */
+    case pullRequestOpened(prNum: UInt64, prUrl: String
+    )
+    /**
+     * One of a folder upload's commits landed. `commit_index` is 0-based.
+     */
+    case commitCompleted(commitIndex: UInt64, commitOid: String?
+    )
+    /**
+     * A folder upload left files out. Counts are per event.
+     */
+    case filesSkipped(unchanged: UInt64, ignored: UInt64
+    )
     case complete
 
 
@@ -7700,7 +7573,16 @@ struct FfiConverterTypeUploadEventDTO: FfiConverterRustBuffer {
         
         case 3: return .committing
         
-        case 4: return .complete
+        case 4: return .pullRequestOpened(prNum: try FfiConverterUInt64.read(from: &buf), prUrl: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .commitCompleted(commitIndex: try FfiConverterUInt64.read(from: &buf), commitOid: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 6: return .filesSkipped(unchanged: try FfiConverterUInt64.read(from: &buf), ignored: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        case 7: return .complete
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -7731,8 +7613,26 @@ struct FfiConverterTypeUploadEventDTO: FfiConverterRustBuffer {
             writeInt(&buf, Int32(3))
         
         
-        case .complete:
+        case let .pullRequestOpened(prNum,prUrl):
             writeInt(&buf, Int32(4))
+            FfiConverterUInt64.write(prNum, into: &buf)
+            FfiConverterString.write(prUrl, into: &buf)
+            
+        
+        case let .commitCompleted(commitIndex,commitOid):
+            writeInt(&buf, Int32(5))
+            FfiConverterUInt64.write(commitIndex, into: &buf)
+            FfiConverterOptionString.write(commitOid, into: &buf)
+            
+        
+        case let .filesSkipped(unchanged,ignored):
+            writeInt(&buf, Int32(6))
+            FfiConverterUInt64.write(unchanged, into: &buf)
+            FfiConverterUInt64.write(ignored, into: &buf)
+            
+        
+        case .complete:
+            writeInt(&buf, Int32(7))
         
         }
     }
@@ -8648,32 +8548,6 @@ fileprivate struct FfiConverterSequenceTypeDatasetInfoDTO: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeFailureDTO: FfiConverterRustBuffer {
-    typealias FfiType = RustBuffer
-    typealias SwiftType = [FailureDto]
-
-    public static func write(_ value: [FailureDto], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeFailureDTO.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FailureDto] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [FailureDto]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeFailureDTO.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterSequenceTypeFileProgressDTO: FfiConverterRustBuffer {
     typealias FfiType = RustBuffer
     typealias SwiftType = [FileProgressDto]
@@ -9097,33 +8971,27 @@ public func uniffiForeignFutureHandleCountHfApiRust() -> Int {
     UNIFFI_FOREIGN_FUTURE_HANDLE_MAP.count
 }
 /**
- * Compute the deletion strategy without touching the filesystem.
- *
- * The cache snapshot is provided as a DTO (typically the result of
- * `HFClient::scan_cache` round-tripped through the FFI) so the Swift
- * wrapper can compute the plan without holding a Rust handle.
+ * Plan the deletion of revisions from a scanned cache.
  */
-public func computeDeleteCacheStrategy(cacheInfo: HfCacheInfoDto, commitHashes: [String]) -> DeleteCacheStrategyDto  {
-    return try!  FfiConverterTypeDeleteCacheStrategyDTO_lift(try! rustCall() {
+public func planCacheDeletion(cacheInfo: HfCacheInfoDto, commitHashes: [String]) -> CacheDeletionPlanFfi  {
+    return try!  FfiConverterTypeCacheDeletionPlanFFI_lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_hf_api_rust_fn_func_compute_delete_cache_strategy(
+    uniffi_hf_api_rust_fn_func_plan_cache_deletion(
         FfiConverterTypeHFCacheInfoDTO_lower(cacheInfo),
         FfiConverterSequenceString.lower(commitHashes),uniffiCallStatus
     )
 })
 }
 /**
- * Apply the strategy to the filesystem.
- *
- * Per-path tolerated outcomes (`NotFound`, `PermissionDenied`) populate
- * `ExecuteResultDTO::failures`; non-tolerated I/O errors propagate as
- * `Err`.
+ * Plan the deletion of the repository folder at `repo_path`, and of no other
+ * repository that shares a commit hash with it.
  */
-public func executeDeleteCacheStrategy(strategy: DeleteCacheStrategyDto)throws  -> ExecuteResultDto  {
-    return try  FfiConverterTypeExecuteResultDTO_lift(try rustCallWithError(FfiConverterTypeCacheDeletionErrorFFI_lift) {
+public func planRepositoryDeletion(cacheInfo: HfCacheInfoDto, repoPath: String) -> CacheDeletionPlanFfi  {
+    return try!  FfiConverterTypeCacheDeletionPlanFFI_lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_hf_api_rust_fn_func_execute_delete_cache_strategy(
-        FfiConverterTypeDeleteCacheStrategyDTO_lower(strategy),uniffiCallStatus
+    uniffi_hf_api_rust_fn_func_plan_repository_deletion(
+        FfiConverterTypeHFCacheInfoDTO_lower(cacheInfo),
+        FfiConverterString.lower(repoPath),uniffiCallStatus
     )
 })
 }
@@ -9156,16 +9024,22 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_hf_api_rust_checksum_func_compute_delete_cache_strategy() != 5080) {
+    if (uniffi_hf_api_rust_checksum_func_plan_cache_deletion() != 22650) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_hf_api_rust_checksum_func_execute_delete_cache_strategy() != 51030) {
+    if (uniffi_hf_api_rust_checksum_func_plan_repository_deletion() != 37074) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_hf_api_rust_checksum_func_validate_repo_id_segment_ffi() != 9044) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_hf_api_rust_checksum_method_ffitokenprovider_get_token() != 2284) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_hf_api_rust_checksum_method_cachedeletionplanffi_execute() != 22193) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_hf_api_rust_checksum_method_cachedeletionplanffi_summary() != 4388) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_hf_api_rust_checksum_method_operationhandle_cancel() != 27427) {
@@ -9210,7 +9084,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_hf_api_rust_checksum_method_hfclientffi_list_models() != 60439) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_hf_api_rust_checksum_method_hfclientffi_list_models_stream() != 35584) {
+    if (uniffi_hf_api_rust_checksum_method_hfclientffi_list_models_stream() != 65180) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_hf_api_rust_checksum_method_hfclientffi_model() != 35811) {
@@ -9327,7 +9201,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_hf_api_rust_checksum_method_hfrepositoryffi_upload_file() != 47634) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_hf_api_rust_checksum_method_hfrepositoryffi_upload_folder() != 46890) {
+    if (uniffi_hf_api_rust_checksum_method_hfrepositoryffi_upload_folder() != 17663) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_hf_api_rust_checksum_constructor_operationhandle_new() != 40486) {

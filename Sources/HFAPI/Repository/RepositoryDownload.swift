@@ -47,16 +47,8 @@ func repoDownloadFileStream(
     networkAccess: NetworkAccess
 ) -> DownloadStream {
     let localDirPath = localDir?.path(percentEncoded: false)
-    // `onTermination` (wired up by `makeOperationStream`) fires lazily –
-    // on the producer's next `yield()` after the consumer iterator has
-    // been dropped – so for downloads that emit progress infrequently a
-    // `break` alone may take seconds to convert into a `handle.cancel()`
-    // (or never, if the producer happens not to yield again). Documented
-    // contract: call ``DownloadStream/cancel()`` explicitly to abort the
-    // underlying Rust future deterministically. Auto-cancellation via
-    // termination is best-effort.
     return makeOperationStream(
-        handler: StreamingProgressHandler.init,
+        handler: StreamingDownloadHandler.init,
         operation: { handle, handler in
             let resolvedOffline = await resolveNetworkAccess(networkAccess)
             let path = try await ffi.downloadFileToCache(
@@ -145,8 +137,8 @@ func repoDownloadFileBytesStream(
     let handle = OperationHandle()
     let (stream, continuation) = AsyncThrowingStream<Data, Error>
         .makeStream(bufferingPolicy: .unbounded)
-    continuation.onTermination = { @Sendable [handle] _ in
-        handle.cancel()
+    continuation.onTermination = { @Sendable [handle] termination in
+        if case .cancelled = termination { handle.cancel() }
     }
 
     // Listen to the FFI's progress channel so `contentLength` can resolve
@@ -247,18 +239,21 @@ private func resolveNetworkAccess(_ policy: NetworkAccess) async -> Bool {
 /// Async sequence of ``DownloadEvent`` progress notifications for a single
 /// download invocation. Await ``value`` for the resulting on-disk URL.
 ///
-/// Cancellation: call ``cancel()`` to abort the download, or drop the
-/// iterator early – the underlying `AsyncThrowingStream`'s `onTermination`
-/// hook fires cancellation through to the Rust future.
+/// A slow consumer misses nothing but intermediate progress: unread progress is
+/// merged into one event that keeps every reported file.
+///
+/// Cancellation: call ``cancel()``, or cancel the task that iterates or awaits
+/// ``value``. Leaving the loop early does not stop the download while the stream
+/// is still referenced.
 public struct DownloadStream: AsyncSequence, Sendable {
     public typealias Element = DownloadEvent
 
-    let events: AsyncThrowingStream<DownloadEvent, Error>
+    let events: AsyncThrowingStream<EventSlot<DownloadEvent>, Error>
     let task: Task<URL, Error>
     private let handle: OperationHandle
 
     init(
-        events: AsyncThrowingStream<DownloadEvent, Error>,
+        events: AsyncThrowingStream<EventSlot<DownloadEvent>, Error>,
         task: Task<URL, Error>,
         handle: OperationHandle
     ) {
@@ -267,8 +262,8 @@ public struct DownloadStream: AsyncSequence, Sendable {
         self.handle = handle
     }
 
-    public func makeAsyncIterator() -> AsyncThrowingStream<DownloadEvent, Error>.AsyncIterator {
-        events.makeAsyncIterator()
+    public func makeAsyncIterator() -> ProgressEventIterator<DownloadEvent> {
+        ProgressEventIterator(base: events.makeAsyncIterator())
     }
 
     /// The on-disk URL of the downloaded file, awaited. Safe to call before,
@@ -293,8 +288,7 @@ public struct DownloadStream: AsyncSequence, Sendable {
         handle.cancel()
     }
 
-    /// True once ``cancel()`` has been called (or the iterator was dropped
-    /// early).
+    /// Whether the download was cancelled.
     public var isCancelled: Bool {
         handle.isCancelled()
     }
@@ -307,9 +301,9 @@ public struct DownloadStream: AsyncSequence, Sendable {
 /// The chunk stream is constructed with `.unbounded` buffering policy:
 /// dropping bytes mid-download is never acceptable, so chunks accumulate
 /// in memory if the consumer falls behind. Memory growth is proportional
-/// to the un-iterated tail of the download. Either iterate eagerly, or
-/// cancel via ``cancel()`` (or by breaking out of `for try await chunk in
-/// stream { … }`) to release.
+/// to the un-iterated tail of the download. Either iterate eagerly, or call
+/// ``cancel()``. Leaving the loop early does not stop the download while the
+/// stream is still referenced.
 ///
 /// ## Caching
 ///
@@ -390,8 +384,7 @@ public struct BytesDownloadStream: AsyncSequence, Sendable {
         handle.cancel()
     }
 
-    /// True once ``cancel()`` has been called (or the iterator was dropped
-    /// early).
+    /// Whether the download was cancelled.
     public var isCancelled: Bool {
         handle.isCancelled()
     }
@@ -495,24 +488,9 @@ private final class ClosureProgressHandler: FfiDownloadProgressHandler, @uncheck
     }
 }
 
-/// Bridges the `with_foreign` callback into an `AsyncThrowingStream`. Per the
-/// migration doc, the body must do exactly one thing: yield to the
-/// continuation. UI work happens on the consumer side after `for await`.
-private final class StreamingProgressHandler: FfiDownloadProgressHandler, @unchecked Sendable {
-    private let continuation: AsyncThrowingStream<DownloadEvent, Error>.Continuation
-
-    init(continuation: AsyncThrowingStream<DownloadEvent, Error>.Continuation) {
-        self.continuation = continuation
-    }
-
-    func onEvent(event: DownloadEventDto) {
-        continuation.yield(DownloadEvent(event))
-    }
-}
-
 /// Bridges the byte-chunk `with_foreign` callback into an
 /// `AsyncThrowingStream<Data, Error>`. Same threading contract as
-/// the download-side `StreamingProgressHandler` – yield, return, no blocking.
+/// ``StreamingDownloadHandler`` – yield, return, no blocking.
 private final class ChunkStreamingHandler: FfiByteChunkHandler, @unchecked Sendable {
     private let continuation: AsyncThrowingStream<Data, Error>.Continuation
 

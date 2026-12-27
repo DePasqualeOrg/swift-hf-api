@@ -61,16 +61,18 @@ print("Snapshot at:", url.path)
 
 ### Streaming progress
 
-`downloadFileStream` returns a ``DownloadStream`` – an `AsyncSequence` of ``DownloadEvent``. Iterate for progress, then `await stream.value` for the on-disk URL. Call `stream.cancel()` (or break out of the loop) to abort.
+`downloadFileStream` returns a ``DownloadStream`` – an `AsyncSequence` of ``DownloadEvent``. Iterate for progress, then `await stream.value` for the on-disk URL. Call `stream.cancel()` to abort; leaving the loop early does not stop the download.
 
 ```swift
 let stream = client
     .model(owner: "owner", name: "name")
     .downloadFileStream("model.safetensors")
 
+var progress = DownloadProgressState()
 for try await event in stream {
-    if case let .aggregateProgress(bytesCompleted, totalBytes, _) = event {
-        print("\(bytesCompleted) / \(totalBytes)")
+    progress.observe(event)
+    if let fraction = progress.fractionCompleted {
+        print("\(Int(fraction * 100))%")
     }
 }
 let url = try await stream.value
